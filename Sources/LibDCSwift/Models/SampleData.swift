@@ -56,6 +56,7 @@ public struct SampleData {
     
     // Location data
     var location: DiveData.Location?    // GPS location if available
+    var locationTrack: [DiveData.TimedLocation] = []
     
     // Additional sensor data
     var rbt: UInt32?                    // Remaining bottom time
