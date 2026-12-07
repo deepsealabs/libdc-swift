@@ -51,6 +51,13 @@ final class GenericParserSampleTests: XCTestCase {
         acc.handle(DC_SAMPLE_GASMIX, v)
     }
 
+    private func location(_ latitude: Double, _ longitude: Double) {
+        var v = dc_sample_value_t()
+        v.location.latitude = latitude
+        v.location.longitude = longitude
+        acc.handle(DC_SAMPLE_LOCATION, v)
+    }
+
     private func profile() -> [DiveProfilePoint] {
         acc.finish()
         return acc.data.profile
@@ -264,6 +271,61 @@ final class GenericParserSampleTests: XCTestCase {
         XCTAssertEqual(p.po2, 1.3)
         XCTAssertNil(p.pn2)
         XCTAssertNil(p.phe)
+    }
+
+    // MARK: - Location
+
+    func testLocationTrackKeepsEveryFixInOrderAtItsSampleTime() {
+        time(0); depth(1.0)
+        time(10); location(50.1, 1.1)
+        time(20); depth(0.0); location(50.2, 1.2)
+        time(30); location(50.3, 1.3)
+        acc.finish()
+
+        XCTAssertEqual(acc.data.locationTrack, [
+            DiveData.TimedLocation(time: 10, latitude: 50.1, longitude: 1.1),
+            DiveData.TimedLocation(time: 20, latitude: 50.2, longitude: 1.2),
+            DiveData.TimedLocation(time: 30, latitude: 50.3, longitude: 1.3),
+        ])
+        XCTAssertEqual(acc.data.location?.latitude, 50.1)
+        XCTAssertEqual(acc.data.location?.longitude, 1.1)
+    }
+
+    func testImplausibleFixesStayOutOfTheTrackButLocationIsUnchanged() {
+        time(5); location(0, 0)
+        time(6); location(91, 10)
+        time(7); location(10, -181)
+        time(8); location(.nan, 10)
+        time(9); location(-33.9, 151.2)
+        acc.finish()
+
+        XCTAssertEqual(acc.data.locationTrack, [DiveData.TimedLocation(time: 9, latitude: -33.9, longitude: 151.2)])
+        XCTAssertEqual(acc.data.location?.latitude, 0)
+        XCTAssertEqual(acc.data.location?.longitude, 0)
+    }
+
+    func testAFixOnTheEquatorOrPrimeMeridianIsPlausible() {
+        XCTAssertTrue(GenericParser.SampleAccumulator.isPlausibleFix(latitude: 0, longitude: 32.5))
+        XCTAssertTrue(GenericParser.SampleAccumulator.isPlausibleFix(latitude: 51.5, longitude: 0))
+        XCTAssertTrue(GenericParser.SampleAccumulator.isPlausibleFix(latitude: -90, longitude: 180))
+        XCTAssertFalse(GenericParser.SampleAccumulator.isPlausibleFix(latitude: 0, longitude: 0))
+    }
+
+    func testExitLocationNeedsTwoDistinctFixes() {
+        let a = DiveData.TimedLocation(time: 0, latitude: 50.1, longitude: 1.1)
+        let b = DiveData.TimedLocation(time: 1800, latitude: 50.2, longitude: 1.2)
+        let aLater = DiveData.TimedLocation(time: 2000, latitude: 50.1, longitude: 1.1)
+        func exit(_ track: [DiveData.TimedLocation]) -> DiveData.TimedLocation? {
+            var dive = DiveComputerSessionTests.stubDive()
+            dive.locationTrack = track
+            return dive.exitLocation
+        }
+
+        XCTAssertNil(exit([]))
+        XCTAssertNil(exit([a]))
+        XCTAssertNil(exit([a, aLater]))
+        XCTAssertEqual(exit([a, b]), b)
+        XCTAssertEqual(exit([a, b, aLater]), aLater)
     }
 
     // MARK: - Dive time / average depth resolution

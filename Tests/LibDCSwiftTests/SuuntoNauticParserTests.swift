@@ -340,6 +340,29 @@ final class SuuntoNauticParserTests: XCTestCase {
         XCTAssertFalse(values.contains(UInt32(0x1B << 8 | 40)), "State/40 'Safety stop ahead' is a prediction, not an event")
     }
 
+    func testEveryGPSFixReachesTheLocationTrack() throws {
+        let dive = try parse(loadFixture())
+        // The Ocean logged 10 fixes, all after it surfaced (dive time 1922 s); the last ~3 min after the rest.
+        XCTAssertEqual(dive.locationTrack.count, 10)
+        XCTAssertEqual(dive.locationTrack.map(\.time), dive.locationTrack.map(\.time).sorted())
+        XCTAssertTrue(dive.locationTrack.allSatisfy { $0.time > dive.divetime })
+        let first = try XCTUnwrap(dive.locationTrack.first)
+        XCTAssertEqual(dive.location?.latitude, first.latitude)
+        XCTAssertEqual(dive.location?.longitude, first.longitude)
+        let exit = try XCTUnwrap(dive.exitLocation)
+        XCTAssertEqual(exit.time, 2203.42, accuracy: 0.01)
+        XCTAssertEqual(exit.latitude, 50.77884, accuracy: 1e-6)
+        XCTAssertEqual(exit.longitude, 1.4944667, accuracy: 1e-6)
+    }
+
+    func testANoFixGPSChunkKeepsTheLocationButNotTheTrack() throws {
+        // The synthetic stream's GPS chunk carries 0,0.
+        let dive = try parse(Self.stream(base: (Self.fixtureStart, 8), gps: Self.fixtureStart))
+        XCTAssertEqual(dive.location?.latitude, 0)
+        XCTAssertTrue(dive.locationTrack.isEmpty)
+        XCTAssertNil(dive.exitLocation)
+    }
+
     func testBatteryTelemetryDecodes() throws {
         let dive = try parse(loadFixture())
         let battery = batteries(dive)

@@ -402,6 +402,17 @@ public struct DiveData: Identifiable {
     
     // Location data
     public var location: Location?
+
+    /// Every plausible GPS fix the computer logged, in sample order.
+    public var locationTrack: [TimedLocation]
+
+    /// The last fix, once the track holds at least two distinct positions.
+    public var exitLocation: TimedLocation? {
+        guard let first = locationTrack.first,
+              locationTrack.contains(where: { $0.latitude != first.latitude || $0.longitude != first.longitude })
+        else { return nil }
+        return locationTrack.last
+    }
     
     // Additional sensor data
     public var rbt: UInt32?
@@ -493,6 +504,19 @@ public struct DiveData: Identifiable {
         }
     }
     
+    /// A GPS fix at `time` seconds from the dive's start.
+    public struct TimedLocation: Equatable {
+        public var time: TimeInterval
+        public var latitude: Double
+        public var longitude: Double
+
+        public init(time: TimeInterval, latitude: Double, longitude: Double) {
+            self.time = time
+            self.latitude = latitude
+            self.longitude = longitude
+        }
+    }
+
     public enum DiveMode {
         case freedive
         case gauge
@@ -591,7 +615,8 @@ public struct DiveData: Identifiable {
         cns: Double?,
         decoStop: DecoStop?,
         fingerprint: Data? = nil,
-        vendorSamples: [VendorSample] = []
+        vendorSamples: [VendorSample] = [],
+        locationTrack: [TimedLocation] = []
     ) {
         self.number = number
         self.datetime = datetime
@@ -623,5 +648,6 @@ public struct DiveData: Identifiable {
         self.decoStop = decoStop
         self.fingerprint = fingerprint
         self.vendorSamples = vendorSamples
+        self.locationTrack = locationTrack
     }
 }

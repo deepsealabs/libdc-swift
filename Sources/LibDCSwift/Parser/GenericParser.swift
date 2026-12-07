@@ -190,6 +190,7 @@ public class GenericParser {
                         altitude: value.location.altitude
                     )
                 }
+                recordLocation(latitude: value.location.latitude, longitude: value.location.longitude)
 
             case DC_SAMPLE_VENDOR:
                 // The bytes are only valid for the duration of the callback, so copy them.
@@ -219,6 +220,19 @@ public class GenericParser {
             // Some computers report both SAMPLE_EVENT_GASCHANGE and DC_SAMPLE_GASMIX for one switch.
             if legacy == .gasChange && data.events.contains(.gasChange) { return }
             data.events.append(legacy)
+        }
+
+        private func recordLocation(latitude: Double, longitude: Double) {
+            guard Self.isPlausibleFix(latitude: latitude, longitude: longitude) else { return }
+            data.locationTrack.append(
+                DiveData.TimedLocation(time: data.time, latitude: latitude, longitude: longitude))
+        }
+
+        /// Rejects out-of-range coordinates and the 0,0 a computer writes when it has no fix.
+        static func isPlausibleFix(latitude: Double, longitude: Double) -> Bool {
+            guard latitude.isFinite, longitude.isFinite,
+                  abs(latitude) <= 90, abs(longitude) <= 180 else { return false }
+            return latitude != 0 || longitude != 0
         }
 
         private func recordGasMix(_ newGasMix: Int) {
@@ -549,7 +563,8 @@ public class GenericParser {
                 )
             },
             fingerprint: fingerprint,
-            vendorSamples: wrapper.data.vendorSamples
+            vendorSamples: wrapper.data.vendorSamples,
+            locationTrack: wrapper.data.locationTrack
         )
     }
 
