@@ -1,3 +1,6 @@
 [submodule "libdivecomputer"]
 	path = libdivecomputer
 	url = https://github.com/deepsealabs/libdivecomputer.git
+[submodule "NauticTestApp/UpstreamDriver"]
+	path = NauticTestApp/UpstreamDriver
+	url = https://github.com/deepsealabs/libdivecomputer-upstream.git
