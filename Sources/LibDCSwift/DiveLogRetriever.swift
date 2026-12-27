@@ -54,6 +54,7 @@ public class DiveLogRetriever {
         /// against the stored fingerprint entirely so a full history re-download
         /// isn't cut short by the fingerprint match early-return below.
         let useFingerprint: Bool
+        var retainParserInput = false
         /// Drivers report a callback stop as success; this keeps a host stop from passing as complete.
         var stoppedByHost = false
         /// A Suunto Nautic/Ocean stepped aside because another app, normally the Suunto app, started using the watch.
@@ -464,7 +465,8 @@ public class DiveLogRetriever {
                         context: parserContext,
                         fingerprint: fingerprintData.isEmpty ? nil : fingerprintData,
                         fallbackDate: nauticFallbackDate(family: target.family, fingerprint: fingerprintData),
-                        clock: context.deviceClock
+                        clock: context.deviceClock,
+                        retainParserInput: context.retainParserInput
                     )
                 }
                 diveData = try context.parseHook.map { try $0(fingerprintData, parse) } ?? parse()
@@ -684,17 +686,19 @@ public class DiveLogRetriever {
             )
         }
 
+    /// Set `retainParserInput` to keep each successful dive’s input for local reprocessing. This copies the raw dive into memory.
     /// Saves no fingerprint itself: the result's `fingerprintCommit` (complete walks with no held dive; unreadable dives are skipped) waits for `acknowledge()`. Completes on main, with every dive in `viewModel.dives`, numbered.
     public static func retrieveDiveLogs(
             session: DiveComputerSession,
             viewModel: DiveDataViewModel,
             syncClock: Bool = false,
             useFingerprint: Bool = true,
+            retainParserInput: Bool = false,
             onProgress: ((Int, Int) -> Void)? = nil,
             completion: @escaping (DiveDownloadResult) -> Void
         ) {
             retrieveDiveLogs(session: session, viewModel: viewModel, syncClock: syncClock, useFingerprint: useFingerprint,
-                             parseHook: nil, onProgress: onProgress, completion: completion)
+                             retainParserInput: retainParserInput, parseHook: nil, onProgress: onProgress, completion: completion)
         }
 
     static func retrieveDiveLogs(
@@ -702,6 +706,7 @@ public class DiveLogRetriever {
             viewModel: DiveDataViewModel,
             syncClock: Bool = false,
             useFingerprint: Bool = true,
+            retainParserInput: Bool = false,
             parseHook: ParseHook?,
             onProgress: ((Int, Int) -> Void)? = nil,
             completion: @escaping (DiveDownloadResult) -> Void
@@ -735,6 +740,7 @@ public class DiveLogRetriever {
                 syncClock: syncClock,
                 useFingerprint: useFingerprint,
                 session: session,
+                retainParserInput: retainParserInput,
                 parseHook: parseHook,
                 closeCoordinator: session.closeCoordinator,
                 onProgress: onProgress,
@@ -763,6 +769,7 @@ public class DiveLogRetriever {
             syncClock: Bool,
             useFingerprint: Bool,
             session: DiveComputerSession?,
+            retainParserInput: Bool = false,
             parseHook: ParseHook?,
             closeCoordinator: RetrievalCloseCoordinator,
             onProgress: ((Int, Int) -> Void)?,
@@ -837,6 +844,7 @@ public class DiveLogRetriever {
                     useFingerprint: useFingerprint,
                     policy: policy
                 )
+                context.retainParserInput = retainParserInput
                 context.devicePtr = devicePtr
                 context.parseHook = parseHook
                 context.session = session

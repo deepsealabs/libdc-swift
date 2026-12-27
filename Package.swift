@@ -102,6 +102,7 @@ let package = Package(
                 "Models/DeviceFingerprint.swift",
                 "ViewModels/DiveDataViewModel.swift",
                 "Parser/GenericParser.swift",
+                "Parser/DiveParserInput.swift",
                 "DiveLogRetriever.swift",
                 "RetrievalCloseCoordinator.swift",
                 "SuuntoNauticExplorer.swift",

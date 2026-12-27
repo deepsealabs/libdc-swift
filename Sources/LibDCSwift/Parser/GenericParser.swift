@@ -376,7 +376,9 @@ public class GenericParser {
         context: OpaquePointer? = nil,
         fingerprint: Data? = nil,
         fallbackDate: Date? = nil,
-        clock: DeviceClock?
+        clock: DeviceClock?,
+        timeZone: TimeZone = .current,
+        retainParserInput: Bool = false
     ) throws -> DiveData {
         var parser: OpaquePointer?
         
@@ -515,7 +517,7 @@ public class GenericParser {
         let date: Date
         let startUTCOffsetSeconds: Int?
         if haveParserDatetime {
-            guard let start = diveStart(of: datetime, dcFamily: dcFamily) else {
+            guard let start = diveStart(of: datetime, dcFamily: dcFamily, timeZone: timeZone) else {
                 throw ParserError.invalidParameters
             }
             date = start.instant
@@ -530,7 +532,7 @@ public class GenericParser {
             profile: wrapper.data.profile,
             gasMixCount: wrapper.data.gasMixes.count)
 
-        return DiveData(
+        var result = DiveData(
             number: diveNumber,
             datetime: date,
             startUTCOffsetSeconds: startUTCOffsetSeconds,
@@ -570,6 +572,15 @@ public class GenericParser {
             vendorSamples: wrapper.data.vendorSamples,
             locationTrack: wrapper.data.locationTrack
         )
+        if retainParserInput, dataSize > 0, let family = DeviceConfiguration.DeviceFamily(dcFamily: dcFamily) {
+            result.parserInput = DiveParserInput(
+                bytes: Data(bytes: diveData, count: dataSize), family: family, model: model,
+                number: diveNumber, fingerprint: fingerprint, fallbackDate: fallbackDate,
+                deviceTicks: clock?.devtime, hostTicks: clock?.systime,
+                conversionOffset: timeZone.secondsFromGMT(for: date)
+            )
+        }
+        return result
     }
 
     /// A dive's start from its parser's datetime.

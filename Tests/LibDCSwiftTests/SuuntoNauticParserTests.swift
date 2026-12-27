@@ -270,6 +270,28 @@ final class SuuntoNauticParserTests: XCTestCase {
         }
     }
 
+    func testArchivedOceanRecordReplaysWithoutTheWatch() throws {
+        let bytes = try loadFixture()
+        let original = try bytes.withUnsafeBytes { raw in
+            try GenericParser.parseDiveData(
+                dcFamily: DeviceConfiguration.DeviceFamily.suuntoNautic.asDCFamily, model: 0, diveNumber: 42,
+                diveData: try XCTUnwrap(raw.bindMemory(to: UInt8.self).baseAddress),
+                dataSize: raw.count, clock: nil, timeZone: TimeZone(secondsFromGMT: -36_000)!,
+                retainParserInput: true
+            )
+        }
+        let input = try XCTUnwrap(original.parserInput)
+        XCTAssertEqual(input.bytes, bytes)
+        let saved = try PropertyListEncoder().encode(input)
+        let replay = try PropertyListDecoder().decode(DiveParserInput.self, from: saved).parse()
+        XCTAssertEqual(replay.startUTCOffsetSeconds, 7200)
+        XCTAssertEqual(replay.datetime, original.datetime)
+        XCTAssertEqual(replay.maxDepth, original.maxDepth)
+        XCTAssertEqual(replay.profile.count, original.profile.count)
+        XCTAssertEqual(replay.number, 42)
+        XCTAssertNil(replay.parserInput)
+    }
+
     func testNoWatchOffsetIsInventedForAnUnknownZone() throws {
         let dt = dc_datetime_t(year: 2026, month: 8, day: 26, hour: 13, minute: 48, second: 11, timezone: Int32.min)
         let start = try XCTUnwrap(GenericParser.diveStart(of: dt, dcFamily: DC_FAMILY_SUUNTO_NAUTIC))

@@ -373,6 +373,8 @@ public struct DiveData: Identifiable {
     /// reports its offset. For local wall clocks this is the conversion offset.
     /// A fallback instant without a clock carries no offset.
     public let startUTCOffsetSeconds: Int?
+    /// Present only when a session explicitly requested retention for offline reprocessing.
+    public internal(set) var parserInput: DiveParserInput? = nil
     
     // Basic dive data
     public var maxDepth: Double
