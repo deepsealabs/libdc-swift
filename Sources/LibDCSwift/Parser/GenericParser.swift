@@ -513,13 +513,16 @@ public class GenericParser {
 
         // Create date from the parser's datetime, or the caller's fallback.
         let date: Date
+        let startUTCOffsetSeconds: Int?
         if haveParserDatetime {
-            guard let d = startDate(of: datetime, dcFamily: dcFamily) else {
+            guard let start = diveStart(of: datetime, dcFamily: dcFamily) else {
                 throw ParserError.invalidParameters
             }
-            date = d
+            date = start.instant
+            startUTCOffsetSeconds = start.offset
         } else {
             date = fallbackDate!
+            startUTCOffsetSeconds = nil
         }
         
         let tanks = fillTankPressures(
@@ -530,6 +533,7 @@ public class GenericParser {
         return DiveData(
             number: diveNumber,
             datetime: date,
+            startUTCOffsetSeconds: startUTCOffsetSeconds,
             maxDepth: maxDepth,
             avgDepth: avgDepth,
             divetime: divetime,
@@ -570,13 +574,17 @@ public class GenericParser {
 
     /// A dive's start from its parser's datetime.
     static func startDate(of datetime: dc_datetime_t, dcFamily: dc_family_t) -> Date? {
-        // Most families report the dive's local wall-clock, so the
-        // components are interpreted in the device's local calendar. The
-        // Suunto Nautic is different: the parser states the offset its
-        // fields are at, so they name an absolute instant. Display is left
-        // to localize into the viewer's timezone.
+        diveStart(of: datetime, dcFamily: dcFamily)?.instant
+    }
+
+    /// Capture the display offset at conversion, without moving the instant.
+    static func diveStart(
+        of datetime: dc_datetime_t, dcFamily: dc_family_t, timeZone: TimeZone = .current
+    ) -> (instant: Date, offset: Int?)? {
         if dcFamily == DC_FAMILY_SUUNTO_NAUTIC {
-            return instant(of: datetime)
+            guard let date = instant(of: datetime) else { return nil }
+            let offset = Int(datetime.timezone)
+            return (date, (-43_200...50_400).contains(offset) ? offset : nil)
         }
         var dateComponents = DateComponents()
         dateComponents.year = Int(datetime.year)
@@ -585,7 +593,10 @@ public class GenericParser {
         dateComponents.hour = Int(datetime.hour)
         dateComponents.minute = Int(datetime.minute)
         dateComponents.second = Int(datetime.second)
-        return Calendar(identifier: .gregorian).date(from: dateComponents)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let date = calendar.date(from: dateComponents) else { return nil }
+        return (date, timeZone.secondsFromGMT(for: date))
     }
 
     /// The instant a parser's datetime names: its fields are a wall clock at
