@@ -107,6 +107,7 @@ let package = Package(
                 "RetrievalCloseCoordinator.swift",
                 "SuuntoNauticExplorer.swift",
                 "SuuntoNauticResume.swift",
+                "NauticDownloadCheckpoint.swift",
                 "AutoSync/AutoSyncPolicy.swift",
                 "AutoSync/NauticSyncLink.swift",
                 "AutoSync/NauticAutoSync.swift",

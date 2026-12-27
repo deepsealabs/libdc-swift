@@ -694,11 +694,13 @@ public class DiveLogRetriever {
             syncClock: Bool = false,
             useFingerprint: Bool = true,
             retainParserInput: Bool = false,
+            nauticCheckpoint: NauticDownloadCheckpoint? = nil,
             onProgress: ((Int, Int) -> Void)? = nil,
             completion: @escaping (DiveDownloadResult) -> Void
         ) {
             retrieveDiveLogs(session: session, viewModel: viewModel, syncClock: syncClock, useFingerprint: useFingerprint,
-                             retainParserInput: retainParserInput, parseHook: nil, onProgress: onProgress, completion: completion)
+                             retainParserInput: retainParserInput, nauticCheckpoint: nauticCheckpoint,
+                             parseHook: nil, onProgress: onProgress, completion: completion)
         }
 
     static func retrieveDiveLogs(
@@ -707,6 +709,7 @@ public class DiveLogRetriever {
             syncClock: Bool = false,
             useFingerprint: Bool = true,
             retainParserInput: Bool = false,
+            nauticCheckpoint: NauticDownloadCheckpoint? = nil,
             parseHook: ParseHook?,
             onProgress: ((Int, Int) -> Void)? = nil,
             completion: @escaping (DiveDownloadResult) -> Void
@@ -741,6 +744,7 @@ public class DiveLogRetriever {
                 useFingerprint: useFingerprint,
                 session: session,
                 retainParserInput: retainParserInput,
+                nauticCheckpoint: nauticCheckpoint,
                 parseHook: parseHook,
                 closeCoordinator: session.closeCoordinator,
                 onProgress: onProgress,
@@ -770,6 +774,7 @@ public class DiveLogRetriever {
             useFingerprint: Bool,
             session: DiveComputerSession?,
             retainParserInput: Bool = false,
+            nauticCheckpoint: NauticDownloadCheckpoint? = nil,
             parseHook: ParseHook?,
             closeCoordinator: RetrievalCloseCoordinator,
             onProgress: ((Int, Int) -> Void)?,
@@ -891,7 +896,14 @@ public class DiveLogRetriever {
                     }
                 }
                 
-                let foreachStatus = dc_device_foreach(dcDevice, diveCallbackClosure, contextPtr)
+                let foreachStatus: dc_status_t
+                if let nauticCheckpoint {
+                    foreachStatus = nauticCheckpoint.withBuffer(on: dcDevice, key: deviceUUID) {
+                        dc_device_foreach(dcDevice, diveCallbackClosure, contextPtr)
+                    }
+                } else {
+                    foreachStatus = dc_device_foreach(dcDevice, diveCallbackClosure, contextPtr)
+                }
                 var driverNonDives: UInt32 = 0
                 if dc_device_get_type(dcDevice) == DC_FAMILY_SUUNTO_NAUTIC,
                    suunto_nautic_device_get_nondives(dcDevice, &driverNonDives) == DC_STATUS_SUCCESS {
