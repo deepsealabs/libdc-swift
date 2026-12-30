@@ -117,7 +117,7 @@ public final class TapStream: DCIOStreamBackend {
     // MARK: - DCIOStreamBackend
 
     public func setTimeout(_ timeout: Int32) -> dc_status_t {
-        let effective = readTimeoutFloor.map { timeout > 0 ? max(timeout, $0) : timeout } ?? timeout
+        let effective: Int32 = readTimeoutFloor.map { timeout > 0 ? max(timeout, $0) : timeout } ?? timeout
         let status = inner.map { dc_iostream_set_timeout($0, effective) } ?? DC_STATUS_IO
         if status == DC_STATUS_SUCCESS {
             self.timeout = effective
