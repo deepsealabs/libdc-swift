@@ -973,7 +973,7 @@ final class SuuntoNauticParserTests: XCTestCase {
         profile += status(10, bar: 200)
         profile += record(0x0F, [0, 0, 77])
         profile += record(0x14, [0, 0, 0, 0, 0xA0, 0x0F, 90])        // 4000 mV, 90%
-        profile += record(0x15, [0, 0, 0, 0, 90])
+        profile += record(0x15, [0, 0, 0, 0, 90])                  // Battery delta, 0x16 on 2.58.30
         profile += record(0x17, [0, 0] + f32(101_325) + f32(101_325) + f32(101_325))
         profile += record(0x1B, [0, 0, 37, 1])                       // At Safety Stop
         profile += record(0x1F, [0, 0, 1, 0])                        // gas 1
@@ -984,6 +984,30 @@ final class SuuntoNauticParserTests: XCTestCase {
         profile += record(0x0B, [0, 0] + [UInt8](repeating: 0, count: 8) + le32(101_234_567) + le32(203_456_789) + [0, 0])
         profile += record(0x0E, [0, 0, 5, 7, 0, 0])
         return blob(summary: header, profile: profile)
+    }
+
+    func testShiftedOceanRejectsLegacyStatusLength() throws {
+        // Both headers use 0x21. Only the eight-gas layout uses 0x16 for depth.
+        var status = [UInt8](repeating: 0, count: 195)
+        status.replaceSubrange(0..<2, with: [0x10, 0x27]) // 10 seconds
+        status.replaceSubrange(2..<6, with: Self.le32(Float(12.5).bitPattern))
+        var profile = Array("SBEM0103".utf8)
+        profile += [0x08, 3, 0, 0, 51]
+        profile += [0x16, 195] + status
+
+        let nautic = Self.blob(summary: Self.header(id: 0x21, records: 8), profile: profile)
+        let dive = try parse(nautic, logbookID: 1_700_000_000)
+        XCTAssertEqual(dive.maxDepth, 12.5, accuracy: 0.001)
+
+        // On the shifted Ocean, 0x16 is a five-byte battery delta. Silently
+        // skipping the legacy status would produce a dive with no depth samples.
+        let ocean = Self.blob(summary: Self.header(id: 0x21, records: 5), profile: profile)
+        XCTAssertThrowsError(try parse(ocean, logbookID: 1_700_000_000)) { error in
+            guard case GenericParser.ParserError.sampleProcessingFailed(let status) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertEqual(status, DC_STATUS_DATAFORMAT)
+        }
     }
 
     func testARecordAddedAt0x0BLeavesTheDiveTheSame() throws {
