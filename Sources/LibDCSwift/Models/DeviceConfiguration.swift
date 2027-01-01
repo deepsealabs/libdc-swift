@@ -431,7 +431,7 @@ import LibDCBridge
 
             // Suunto Nautic/Ocean: a dive whose download a dropped link cut short carries on from there.
             if let device = data.pointee.device {
-                SuuntoNauticResume.shared.attach(device, watch: name.isEmpty ? deviceAddress : name)
+                SuuntoNauticResume.shared.attach(device, watch: deviceAddress.isEmpty ? name : deviceAddress)
             }
 
             // Store the configuration for future connections

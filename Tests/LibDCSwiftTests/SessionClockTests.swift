@@ -103,10 +103,10 @@ final class SessionClockTests: XCTestCase {
         return defaults
     }
 
-    private func download(_ session: DiveComputerSession, viewModel: DiveDataViewModel) -> DiveDownloadResult? {
+    private func download(_ session: DiveComputerSession, viewModel: DiveDataViewModel, retain: Bool = false) -> DiveDownloadResult? {
         let done = expectation(description: "download")
         var result: DiveDownloadResult?
-        DiveLogRetriever.retrieveDiveLogs(session: session, viewModel: viewModel) { result = $0; done.fulfill() }
+        DiveLogRetriever.retrieveDiveLogs(session: session, viewModel: viewModel, retainParserInput: retain) { result = $0; done.fulfill() }
         wait(for: [done], timeout: 10)
         let drained = expectation(description: "drain")
         DispatchQueue.main.async { DispatchQueue.main.async { drained.fulfill() } }
@@ -123,7 +123,7 @@ final class SessionClockTests: XCTestCase {
         let viewModel = DiveDataViewModel(fingerprintStore: DeviceFingerprintStorage(userDefaults: isolatedSuite("fp")))
 
         let before = Date().timeIntervalSince1970.rounded(.down)
-        let result = try XCTUnwrap(download(session, viewModel: viewModel))
+        let result = try XCTUnwrap(download(session, viewModel: viewModel, retain: true))
         let after = Date().timeIntervalSince1970.rounded(.up)
 
         XCTAssertEqual(result.outcome, .completed)
@@ -138,6 +138,18 @@ final class SessionClockTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(dates[1], before - 3_600)
         XCTAssertLessThanOrEqual(dates[1], after - 3_600)
 
+        for original in viewModel.dives {
+            let input = try XCTUnwrap(original.parserInput)
+            let encoded = try PropertyListEncoder().encode(input)
+            let decoded = try PropertyListDecoder().decode(DiveParserInput.self, from: encoded)
+            let replay = try decoded.parse()
+            XCTAssertEqual(replay.datetime, original.datetime)
+            XCTAssertEqual(replay.fingerprint, original.fingerprint)
+            XCTAssertEqual(replay.startUTCOffsetSeconds, original.startUTCOffsetSeconds)
+            XCTAssertEqual(replay.profile.count, original.profile.count)
+            XCTAssertNil(replay.parserInput)
+        }
+
         let commit = try XCTUnwrap(result.fingerprintCommit)
         XCTAssertEqual(commit.fingerprint, Data((0..<4).map { UInt8((newer >> (8 * UInt32($0))) & 0xFF) }))
         XCTAssertEqual(commit.serial, "00001234")
@@ -151,6 +163,7 @@ final class SessionClockTests: XCTestCase {
         let viewModel = DiveDataViewModel(fingerprintStore: DeviceFingerprintStorage(userDefaults: isolatedSuite("fp")))
 
         let result = try XCTUnwrap(download(session, viewModel: viewModel))
+        XCTAssertNil(viewModel.dives.first?.parserInput)
         XCTAssertEqual(session.devicePtr.pointee.devinfo.model, 7)
         XCTAssertEqual(result.outcome, .completed)
         XCTAssertEqual(result.parseFailureCount, 0)
