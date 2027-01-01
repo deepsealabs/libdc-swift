@@ -35,7 +35,7 @@ final class DeviceCatalogTests: XCTestCase {
     // MARK: - Catalog
 
     func testTheCatalogHoldsEveryDescriptorInTableOrder() {
-        XCTAssertEqual(Self.rawDescriptors.count, 359)
+        XCTAssertEqual(Self.rawDescriptors.count, 360)
         XCTAssertEqual(names(DeviceCatalog.all), Self.rawDescriptors.map(\.name), "every family is known, so none is skipped")
         for (model, raw) in zip(DeviceCatalog.all, Self.rawDescriptors) {
             XCTAssertEqual(model.dcFamily, raw.family, model.name)
@@ -45,14 +45,25 @@ final class DeviceCatalogTests: XCTestCase {
 
     func testCableCatalogCounts() {
         let serialDescriptors = Self.rawDescriptors.filter { $0.transports & DC_TRANSPORT_SERIAL.rawValue != 0 }
-        XCTAssertEqual(serialDescriptors.count, 288)
-        XCTAssertEqual(DeviceCatalog.models(for: .serial).count, 281,
-                       "288 SERIAL descriptors less Shearwater's 5 paired-Bluetooth ports and the cable-less OSTC 4 and 5")
+        XCTAssertEqual(serialDescriptors.count, 289)
+        XCTAssertEqual(DeviceCatalog.models(for: .serial).count, 282,
+                       "289 SERIAL descriptors less Shearwater's 5 paired-Bluetooth ports and the cable-less OSTC 4 and 5")
         XCTAssertEqual(DeviceCatalog.models(for: .usbHID).count, 10)
         XCTAssertEqual(DeviceCatalog.models(for: .usb).count, 2)
         XCTAssertEqual(DeviceCatalog.models(for: .classicBTSerial).count, 5)
         let bleDescriptors = Self.rawDescriptors.filter { $0.transports & DC_TRANSPORT_BLE.rawValue != 0 }
+        XCTAssertEqual(bleDescriptors.count, 118)
         XCTAssertEqual(names(DeviceCatalog.models(for: .ble)), bleDescriptors.map(\.name))
+    }
+
+    func testRaffaelloIsGoaModelSixOnBLEAndSerial() throws {
+        let entries = DeviceCatalog.all.filter { $0.name == "Cressi Raffaello" }
+        XCTAssertEqual(entries.count, 1)
+        let model = try XCTUnwrap(entries.first)
+        XCTAssertEqual(model.family, .cressiGoa)
+        XCTAssertEqual(model.model, 6)
+        XCTAssertEqual(model.transports, [.ble, .serial])
+        XCTAssertEqual(model.canonicalName, "Cressi Raffaello")
     }
 
     func testShearwatersSerialPortsAreClassicBluetoothNotCable() {

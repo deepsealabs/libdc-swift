@@ -40,9 +40,10 @@ final class SuuntoNauticParserTests: XCTestCase {
     /// A /Summary holding only the dive header. Id 0x20 has 5 gas records and goes with
     /// the 141 B extended status, 0x21 has 8 and the 195 B one. GF high is at +37, GF low
     /// at +39, the water type at +48 and the gas records at +185, 45 bytes apart.
-    private static func header(id: UInt8 = 0x20, gfHigh: UInt8 = 0, gfLow: UInt8 = 0, water: UInt8 = 2,
+    /// Firmware 2.58.30 gives the 5-gas header the id 0x21 too, so `records` can say so.
+    private static func header(id: UInt8 = 0x20, records: Int? = nil, gfHigh: UInt8 = 0, gfLow: UInt8 = 0, water: UInt8 = 2,
                                gases: [(o2: UInt8, he: UInt8, litres: Float)] = [(21, 0, 0)]) -> [UInt8] {
-        var h = [UInt8](repeating: 0, count: 185 + (id == 0x20 ? 5 : 8) * 45)
+        var h = [UInt8](repeating: 0, count: 185 + (records ?? (id == 0x20 ? 5 : 8)) * 45)
         h[37] = gfHigh
         h[39] = gfLow
         h[48] = water
@@ -940,6 +941,112 @@ final class SuuntoNauticParserTests: XCTestCase {
         // Subgroup 0x1D (Ooam), type 2 = "Ceiling broken".
         XCTAssertTrue(raw.events.contains { $0.value == UInt32(0x1D << 8 | 2) },
             "expected an Ooam Ceiling-broken event; got values \(raw.events.map(\.value))")
+    }
+
+    // MARK: - Firmware 2.58.30: a record added at 0x0B
+
+    /// A made-up dive with every record the parser reads, in the Ocean's ids. With `shifted`
+    /// it's as firmware 2.58.30 writes it: a sprint lap record at 0x0B, every id from there
+    /// up one higher, and the 5-gas dive header at 0x21.
+    private static func allRecordsDive(shifted: Bool) -> Data {
+        func record(_ id: UInt8, _ payload: [UInt8]) -> [UInt8] {
+            [shifted && id >= 0x0B ? id + 1 : id, UInt8(payload.count)] + payload
+        }
+        func f32(_ v: Float) -> [UInt8] { withUnsafeBytes(of: v.bitPattern.littleEndian, Array.init) }
+        func status(_ depth: Float, bar: UInt32) -> [UInt8] {
+            var p = [UInt8](repeating: 0, count: 141)
+            p[0...1] = [0xE8, 0x03]                                  // 1000 ms
+            p.replaceSubrange(2..<6, with: f32(depth))
+            for i in 0..<5 { p[42 + i * 18] = UInt8(i) }
+            p.replaceSubrange(44..<48, with: le32(bar * 100_000))
+            p.replaceSubrange(132..<136, with: le32(41))             // GF99
+            p.replaceSubrange(136..<140, with: le32(87))             // surface GF
+            return record(0x16, p)
+        }
+        let header = Self.header(id: shifted ? 0x21 : 0x20, records: 5, gfHigh: 85, gfLow: 40, gases: [(32, 0, 11), (50, 0, 7)])
+
+        var profile = Array("SBEM0103".utf8)
+        profile += record(0x08, [0, 0, 51] + Array("51".utf8) + [0])
+        if shifted { profile += [0x0B, 4, 0, 0, 0, 1] }              // SprintLap: ArrayBegin, Type
+        profile += record(0x1C, [0, 0, 1])                           // Diving
+        profile += record(0x12, [UInt8](repeating: 0, count: 16) + [0x8D, 0x74] + [UInt8](repeating: 0, count: 5)) // 298.37 K
+        profile += status(10, bar: 200)
+        profile += record(0x0F, [0, 0, 77])
+        profile += record(0x14, [0, 0, 0, 0, 0xA0, 0x0F, 90])        // 4000 mV, 90%
+        profile += record(0x15, [0, 0, 0, 0, 90])                  // Battery delta, 0x16 on 2.58.30
+        profile += record(0x17, [0, 0] + f32(101_325) + f32(101_325) + f32(101_325))
+        profile += record(0x1B, [0, 0, 37, 1])                       // At Safety Stop
+        profile += record(0x1F, [0, 0, 1, 0])                        // gas 1
+        profile += record(0x22, [0, 0, 0, 0, 0, 0] + (1...18).map { UInt8($0) })
+        profile += record(0x23, [0, 0, 0, 0, 0, 0] + (1...10).map { UInt8($0) })
+        profile += status(20, bar: 180)
+        profile += record(0x1C, [0, 0, 0])                           // Idling
+        profile += record(0x0B, [0, 0] + [UInt8](repeating: 0, count: 8) + le32(101_234_567) + le32(203_456_789) + [0, 0])
+        profile += record(0x0E, [0, 0, 5, 7, 0, 0])
+        return blob(summary: header, profile: profile)
+    }
+
+    func testShiftedOceanRejectsLegacyStatusLength() throws {
+        // Both headers use 0x21. Only the eight-gas layout uses 0x16 for depth.
+        var status = [UInt8](repeating: 0, count: 195)
+        status.replaceSubrange(0..<2, with: [0x10, 0x27]) // 10 seconds
+        status.replaceSubrange(2..<6, with: Self.le32(Float(12.5).bitPattern))
+        var profile = Array("SBEM0103".utf8)
+        profile += [0x08, 3, 0, 0, 51]
+        profile += [0x16, 195] + status
+
+        let nautic = Self.blob(summary: Self.header(id: 0x21, records: 8), profile: profile)
+        let dive = try parse(nautic, logbookID: 1_700_000_000)
+        XCTAssertEqual(dive.maxDepth, 12.5, accuracy: 0.001)
+
+        // On the shifted Ocean, 0x16 is a five-byte battery delta. Silently
+        // skipping the legacy status would produce a dive with no depth samples.
+        let ocean = Self.blob(summary: Self.header(id: 0x21, records: 5), profile: profile)
+        XCTAssertThrowsError(try parse(ocean, logbookID: 1_700_000_000)) { error in
+            guard case GenericParser.ParserError.sampleProcessingFailed(let status) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertEqual(status, DC_STATUS_DATAFORMAT)
+        }
+    }
+
+    func testARecordAddedAt0x0BLeavesTheDiveTheSame() throws {
+        let before = Self.allRecordsDive(shifted: false), after = Self.allRecordsDive(shifted: true)
+        let old = try parse(before, logbookID: 1787000000), new = try parse(after, logbookID: 1787000000)
+
+        for dive in [old, new] {
+            XCTAssertEqual(dive.maxDepth, 20, accuracy: 0.001)
+            XCTAssertEqual(dive.divetime, 2, accuracy: 0.001)
+            let tank = try XCTUnwrap(dive.tanks?.first)
+            XCTAssertEqual(tank.beginPressure, 200, accuracy: 0.01)
+            XCTAssertEqual(tank.endPressure, 180, accuracy: 0.01)
+            XCTAssertEqual(try XCTUnwrap(dive.location).latitude, 10.1234567, accuracy: 1e-7)
+            XCTAssertEqual(batteries(dive).map(\.voltage), [4])
+            XCTAssertEqual(gpsAccuracy(dive).map(\.ehpe), [5])
+            XCTAssertEqual(imu(dive).count, 1)
+            XCTAssertEqual(diveRouteFeatures(dive).count, 1)
+            XCTAssertEqual(gradientFactors(dive).map(\.gfSurface), [87, 87])
+        }
+        XCTAssertEqual(new.vendorSamples.map(\.data), old.vendorSamples.map(\.data))
+        XCTAssertEqual(new.vendorSamples.map(\.time), old.vendorSamples.map(\.time))
+
+        let oldRaw = try rawSamples(before), newRaw = try rawSamples(after)
+        XCTAssertEqual(newRaw.gasmixes, [1])
+        XCTAssertEqual(newRaw.events.map(\.value), [UInt32(0x1B << 8 | 37)], "the event keeps the subgroup it had before")
+        XCTAssertEqual(newRaw.events.map(\.value), oldRaw.events.map(\.value))
+        XCTAssertEqual(newRaw.deco.map(\.time), oldRaw.deco.map(\.time))
+    }
+
+    func testAnActivityWithTheRecordAddedIsStillNotADive() throws {
+        // On 2.58.30 0x16 is the 5-byte battery charge record, not the dive status.
+        let summary = Array("SBEM0103".utf8) + [0x25, 40] + [UInt8](repeating: 0, count: 40)
+        let profile = Array("SBEM0103".utf8) + [0x08, 5, 0, 0, 1, 0x31, 0] + [0x16, 5, 0, 0, 0, 0, 90]
+        XCTAssertThrowsError(try parse(Self.blob(summary: summary, profile: profile), logbookID: 1787000000)) { error in
+            guard case GenericParser.ParserError.sampleProcessingFailed(let status) = error else {
+                return XCTFail("unexpected error \(error)")
+            }
+            XCTAssertEqual(status, DC_STATUS_UNSUPPORTED)
+        }
     }
 
     func testSidemountSecondTransmitter() throws {
