@@ -86,12 +86,17 @@ final class BluetoothSerialStreamTests: XCTestCase {
         XCTAssertEqual(Array(buffer.prefix(actual)), [0x01, 0x02], "the partial count drivers append")
         XCTAssertGreaterThanOrEqual(milliseconds(since: start), 140, "one deadline for the whole read")
 
-        // Bytes that arrive in pieces inside the deadline make a full read.
-        let late = master
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { _ = Darwin.write(late, [0x03, 0x04] as [UInt8], 2) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { _ = Darwin.write(late, [0x05, 0x06] as [UInt8], 2) }
+        // One writer preserves wire order even when a busy host delays both writes.
+        let send = DispatchWorkItem {
+            XCTAssertEqual(Darwin.write(master, [0x03, 0x04] as [UInt8], 2), 2)
+            usleep(50_000)
+            XCTAssertEqual(Darwin.write(master, [0x05, 0x06] as [UInt8], 2), 2)
+        }
         XCTAssertEqual(dc_iostream_set_timeout(stream, 2000), DC_STATUS_SUCCESS)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05, execute: send)
         XCTAssertEqual(dc_iostream_read(stream, &buffer, 4, &actual), DC_STATUS_SUCCESS)
+        send.wait()
+        XCTAssertEqual(actual, 4)
         XCTAssertEqual(buffer, [0x03, 0x04, 0x05, 0x06])
 
         XCTAssertEqual(dc_iostream_set_timeout(stream, 0), DC_STATUS_SUCCESS)

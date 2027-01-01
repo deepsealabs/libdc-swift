@@ -446,6 +446,15 @@ static dc_status_t open_device_with_descriptor(device_data_t *data, dc_descripto
     unsigned int attempts, unsigned int retry_ms) {
     dc_status_t rc = DC_STATUS_INVALIDARGS;
 
+    // The selected model and the discovered service must agree before sending
+    // any commands. Leave external streams and non-BLE transports alone.
+    if (data->iostream && data->iostream->vtable == &ble_iostream_vtable &&
+        !ble_matches_family(((ble_stream_t *)data->iostream)->ble_object, dc_descriptor_get_type(descriptor))) {
+        dc_descriptor_free(descriptor);
+        close_device_data(data);
+        return DC_STATUS_UNSUPPORTED;
+    }
+
     // Retry dc_device_open on the same BLE link. Some devices (notably
     // Aqualung i300C and other Pelagic OEMs) ignore protocol commands for
     // several seconds after a fresh BLE link is established -- the initial

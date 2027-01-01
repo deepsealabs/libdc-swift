@@ -4,12 +4,20 @@ All notable changes to LibDCSwift will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-### Fixed
-- Suunto Ocean dives recorded on firmware 2.58.30 now parse with the shifted record IDs. The watch must still list the dive for download. Thanks to @trustthegoose for the [driver fix](https://github.com/deepsealabs/libdivecomputer/pull/24) and regression tests.
-
+## [1.25.0] - 2027-01-02
 ### Added
-- The device catalog includes Cressi Raffaello (Goa family, model 6) for Bluetooth LE and serial cables.
+- Select **Cressi Da Vinci** for direct Bluetooth LE downloads on iOS and macOS. Full download and repeat sync were [confirmed on iPhone with firmware 1.2.2](https://github.com/deepsealabs/libdc-swift/issues/120#issuecomment-8223010666). Thanks to Jeff Kreitner (@kreitje) for the original driver, hardware tests and Swift build fix.
+- `DiveData.startUTCOffsetSeconds` preserves the offset used to display the dive clock. An opt-in `DiveParserInput` can reparse one downloaded dive offline. Treat the saved record as private data.
+- `NauticDownloadCheckpoint` lets a host resume interrupted Suunto downloads across launches. Hosts provide storage scoped to the account and computer.
+- The device catalog includes Cressi Raffaello (Goa family, model 6) over Bluetooth LE and serial.
+
+### Fixed
+- Suunto Ocean dives recorded on firmware 2.58.30 now parse with the shifted record IDs. Thanks to @trustthegoose for the [driver fix](https://github.com/deepsealabs/libdivecomputer/pull/24) and regression tests. The watch must still list the dive. Nautic and Nautic S on 2.58.x need hardware confirmation.
+- TapStream builds on macOS with Swift 6.2.4.
+
+### Compatibility
+- Da Vinci support is read-only. The verified depth field covers samples through 25.5 m. The parser rejects an unrecognized high byte to avoid displaying a wrapped depth. Gas and dive mode remain unverified. Use `minTemperature` for an optional temperature.
+- Exhaustive switches over `DeviceConfiguration.DeviceFamily` should handle `.cressiDaVinci`. The driver is pinned to [51eb8084](https://github.com/deepsealabs/libdivecomputer/commit/51eb80845887351ad1fbb73de117bdf4b866ed0b) in the Deep Sea Labs fork. [Upstream PR #87](https://github.com/libdivecomputer/libdivecomputer/pull/87) remains under review.
 
 ## [1.24.0] - 2026-12-07
 ### Added

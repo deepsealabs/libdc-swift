@@ -119,6 +119,7 @@ import LibDCBridge
         ComputerModel(name: "Divesoft Liberty", family: .divesoftFreedom, modelID: 10),
         
         // Cressi computers
+        ComputerModel(name: "Cressi Da Vinci", family: .cressiDaVinci, modelID: 0),
         ComputerModel(name: "Cressi Goa", family: .cressiGoa, modelID: 2),
         ComputerModel(name: "Cressi Cartesio", family: .cressiGoa, modelID: 1),
         ComputerModel(name: "Cressi Leonardo 2.0", family: .cressiGoa, modelID: 3),
@@ -142,9 +143,7 @@ import LibDCBridge
         ComputerModel(name: "Halcyon Symbios HUD",     family: .halcyonSymbios, modelID: 1),
         ComputerModel(name: "Halcyon Symbios Handset", family: .halcyonSymbios, modelID: 7),
 
-        // Suunto Nautic / Ocean (EXPERIMENTAL - see suunto_nautic.h in the
-        // libdivecomputer submodule for what is/isn't supported: raw dive
-        // download works, decoding a dive profile does not yet)
+        // Nautic and Nautic S share a model. Ocean uses the same family.
         ComputerModel(name: "Suunto Nautic", family: .suuntoNautic, modelID: 0),
         ComputerModel(name: "Suunto Ocean",  family: .suuntoNautic, modelID: 1),
     ]
@@ -198,6 +197,7 @@ import LibDCBridge
         case tecdivingDivecomputereu
         case liquivisionLynx
         case sporasubSp2
+        case cressiDaVinci
 
         /// Converts the Swift enum to libdivecomputer's dc_family_t type
         public var asDCFamily: dc_family_t {
@@ -215,6 +215,7 @@ import LibDCBridge
             case .mcleanExtreme: return DC_FAMILY_MCLEAN_EXTREME
             case .divesoftFreedom: return DC_FAMILY_DIVESOFT_FREEDOM
             case .cressiGoa: return DC_FAMILY_CRESSI_GOA
+            case .cressiDaVinci: return DC_FAMILY_CRESSI_DAVINCI
             case .diveSystem: return DC_FAMILY_DIVESYSTEM_IDIVE
             case .seacScreen: return DC_FAMILY_SEAC_SCREEN
             case .halcyonSymbios: return DC_FAMILY_HALCYON_SYMBIOS
@@ -268,6 +269,7 @@ import LibDCBridge
             case DC_FAMILY_MCLEAN_EXTREME: self = .mcleanExtreme
             case DC_FAMILY_DIVESOFT_FREEDOM: self = .divesoftFreedom
             case DC_FAMILY_CRESSI_GOA: self = .cressiGoa
+            case DC_FAMILY_CRESSI_DAVINCI: self = .cressiDaVinci
             case DC_FAMILY_DIVESYSTEM_IDIVE: self = .diveSystem
             case DC_FAMILY_SEAC_SCREEN: self = .seacScreen
             case DC_FAMILY_HALCYON_SYMBIOS: self = .halcyonSymbios
@@ -309,6 +311,7 @@ import LibDCBridge
     
     /// Known BLE service UUIDs for supported dive computers.
     private static let knownServiceUUIDs: [CBUUID] = [
+        CBUUID(string: LIBDC_DAVINCI_SERVICE), // Cressi Da Vinci (experimental)
         CBUUID(string: "0000fefb-0000-1000-8000-00805f9b34fb"), // Heinrichs-Weikamp Telit/Stollmann
         CBUUID(string: "2456e1b9-26e2-8f83-e744-f34f01e9d701"), // Heinrichs-Weikamp U-Blox
         CBUUID(string: "544e326b-5b72-c6b0-1c46-41c1bc448118"), // Mares BlueLink Pro
@@ -431,7 +434,7 @@ import LibDCBridge
 
             // Suunto Nautic/Ocean: a dive whose download a dropped link cut short carries on from there.
             if let device = data.pointee.device {
-                SuuntoNauticResume.shared.attach(device, watch: name.isEmpty ? deviceAddress : name)
+                SuuntoNauticResume.shared.attach(device, watch: deviceAddress.isEmpty ? name : deviceAddress)
             }
 
             // Store the configuration for future connections

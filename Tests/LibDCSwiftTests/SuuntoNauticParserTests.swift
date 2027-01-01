@@ -262,6 +262,56 @@ final class SuuntoNauticParserTests: XCTestCase {
         XCTAssertEqual(dive.datetime.timeIntervalSince1970, 1787752091, accuracy: 1.0)
     }
 
+    func testDiveDataPreservesTheWatchOffsetAcrossZones() throws {
+        XCTAssertEqual(try parse(loadFixture()).startUTCOffsetSeconds, 7200)
+        for quarters: Int8 in [0, -16, 23, 56] {
+            let dive = try parse(Self.stream(base: (Self.fixtureStart, quarters)))
+            XCTAssertEqual(dive.datetime.timeIntervalSince1970, TimeInterval(Self.fixtureStart))
+            XCTAssertEqual(dive.startUTCOffsetSeconds, Int(quarters) * 900)
+        }
+    }
+
+    func testArchivedOceanRecordReplaysWithoutTheWatch() throws {
+        let bytes = try loadFixture()
+        let original = try bytes.withUnsafeBytes { raw in
+            try GenericParser.parseDiveData(
+                dcFamily: DeviceConfiguration.DeviceFamily.suuntoNautic.asDCFamily, model: 0, diveNumber: 42,
+                diveData: try XCTUnwrap(raw.bindMemory(to: UInt8.self).baseAddress),
+                dataSize: raw.count, clock: nil, timeZone: TimeZone(secondsFromGMT: -36_000)!,
+                retainParserInput: true
+            )
+        }
+        let input = try XCTUnwrap(original.parserInput)
+        XCTAssertEqual(input.bytes, bytes)
+        let saved = try PropertyListEncoder().encode(input)
+        let replay = try PropertyListDecoder().decode(DiveParserInput.self, from: saved).parse()
+        XCTAssertEqual(replay.startUTCOffsetSeconds, 7200)
+        XCTAssertEqual(replay.datetime, original.datetime)
+        XCTAssertEqual(replay.maxDepth, original.maxDepth)
+        XCTAssertEqual(replay.profile.count, original.profile.count)
+        XCTAssertEqual(replay.number, 42)
+        XCTAssertNil(replay.parserInput)
+    }
+
+    func testNoWatchOffsetIsInventedForAnUnknownZone() throws {
+        let dt = dc_datetime_t(year: 2026, month: 8, day: 26, hour: 13, minute: 48, second: 11, timezone: Int32.min)
+        let start = try XCTUnwrap(GenericParser.diveStart(of: dt, dcFamily: DC_FAMILY_SUUNTO_NAUTIC))
+        XCTAssertNil(start.offset)
+        XCTAssertEqual(start.instant.timeIntervalSince1970, 1_787_752_091)
+    }
+
+    func testWallClockOffsetUsesTheConversionZoneAtDiveTime() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        for (month, expected) in [(1, -18000), (8, -14400)] as [(Int32, Int)] {
+            let dt = dc_datetime_t(year: 2026, month: month, day: 26, hour: 15, minute: 48, second: 11, timezone: Int32.min)
+            let start = try XCTUnwrap(GenericParser.diveStart(of: dt, dcFamily: DC_FAMILY_SHEARWATER_PETREL, timeZone: zone))
+            XCTAssertEqual(start.offset, expected)
+            let local = Calendar(identifier: .gregorian).dateComponents(in: zone, from: start.instant)
+            XCTAssertEqual(local.hour, 15)
+            XCTAssertEqual(local.minute, 48)
+        }
+    }
+
     func testStartIsTheSameInstantWhateverOffsetTheParserStates() {
         // 13:48:11 in UTC, unzoned, and as the wall clock at +2:00 and -4:00.
         for (hour, offset) in [(13, 0), (13, Int32.min), (15, 7200), (9, -14400)] as [(Int32, Int32)] {

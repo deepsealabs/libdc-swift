@@ -1450,6 +1450,72 @@ final class SuuntoNauticTransportTests: XCTestCase {
 
     // MARK: - A dive the link dropped in carries on from the bytes received (SuuntoNauticResume)
 
+
+    func testResumeFromDiskAfterClosingWatchAndRecreatingHost() throws {
+        let dive = FakeDive(id: 1_789_390_904, profileBytes: 60_000)
+        let watch = FakeWatch(dives: [dive])
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        func makeHost() -> NauticDownloadCheckpoint {
+            NauticDownloadCheckpoint(load: { key in
+                XCTAssertEqual(key, "peripheral-1")
+                return try? Data(contentsOf: path)
+            }, save: { key, data in
+                XCTAssertEqual(key, "peripheral-1")
+                if let data { try? data.write(to: path, options: .atomic) }
+                else { try? FileManager.default.removeItem(at: path) }
+            })
+        }
+
+        watch.keepsSessionAcrossDrops = true
+        watch.dropAfterChunks = 100
+        let first = try open(watch)
+        let kept = 100 * watch.mdsPayloadSize
+        let failed = makeHost().withBuffer(on: first, key: "peripheral-1") {
+            self.download(first, id: dive.id).0
+        }
+        XCTAssertEqual(failed, DC_STATUS_IO)
+        XCTAssertEqual(try Data(contentsOf: path).count, kept + 12)
+        XCTAssertNil(SuuntoNauticResume.resumableBytes(of: dive.id, on: first))
+        close(device: first)
+
+        watch.reconnect()
+        let second = try open(watch)
+        let succeeded = makeHost().withBuffer(on: second, key: "peripheral-1") {
+            XCTAssertEqual(SuuntoNauticResume.resumableBytes(of: dive.id, on: second), kept)
+            let (status, bytes) = self.download(second, id: dive.id)
+            XCTAssertEqual(bytes, dive.blob)
+            return status
+        }
+        XCTAssertEqual(succeeded, DC_STATUS_SUCCESS)
+        XCTAssertEqual(watch.streamsServed, 1)
+        XCTAssertEqual(watch.dataPageOffsets,
+                       stride(from: kept, to: dive.compressed.count, by: watch.summaryPageSize).map(UInt32.init))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        XCTAssertNil(SuuntoNauticResume.resumableBytes(of: dive.id, on: second))
+    }
+
+    func testStoredNauticPrefixRejectsIncompatibleRecords() {
+        let valid = Data([1,0,0,0, 99,0,0,0, 2,0,0,0, 55,66])
+        XCTAssertTrue(NauticDownloadCheckpoint.isValid(valid))
+        for length in 0..<valid.count { XCTAssertFalse(NauticDownloadCheckpoint.isValid(valid.prefix(length))) }
+        var next = valid
+        next[0] = 2
+        XCTAssertTrue(NauticDownloadCheckpoint.isValid(valid + next))
+        XCTAssertFalse(NauticDownloadCheckpoint.isValid(valid + valid))
+        for (offset, byte) in [(0,0), (4,2), (4,1), (8,0), (8,3), (11,255)] {
+            var malformed = valid
+            malformed[offset] = UInt8(byte)
+            XCTAssertFalse(NauticDownloadCheckpoint.isValid(malformed))
+        }
+        let tooMany = (1...5).reduce(into: Data()) { result, id in
+            var record = valid
+            record[0] = UInt8(id)
+            result.append(record)
+        }
+        XCTAssertFalse(NauticDownloadCheckpoint.isValid(tooMany))
+    }
+
     func testDropMidDataKeepsTheBytesAndTheNextConnectionReadsOnlyTheRest() throws {
         let dive = FakeDive(id: 1_789_390_906, profileBytes: 60_000)
         let watch = FakeWatch(dives: [dive])

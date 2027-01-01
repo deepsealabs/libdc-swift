@@ -21,6 +21,8 @@
 - (void)close;
 - (NSString *)getDeviceName;
 @optional
+// The preferred service selected a Da Vinci command and explicit read pair.
+- (BOOL)usesDaVinciChannels;
 // YES while a close waits for a running download; link I/O then gives up with DC_STATUS_CANCELLED.
 - (BOOL)isIOCancelled;
 // YES from a drop of the current link until the next connect; link I/O then answers DC_STATUS_NODEVICE.

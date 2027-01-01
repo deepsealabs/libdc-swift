@@ -30,6 +30,25 @@ extension CBUUID {
     }
 }
 
+/// The Da Vinci exposes an unrelated second writable characteristic. Bind
+/// only a unique, complete pair in one service, regardless of discovery order.
+enum DaVinciChannels {
+    static let service = CBUUID(string: LIBDC_DAVINCI_SERVICE)
+    static let command = CBUUID(string: LIBDC_DAVINCI_COMMAND)
+    static let reply = CBUUID(string: LIBDC_DAVINCI_REPLY)
+
+    static func select(in serviceID: CBUUID, from attributes: [(CBUUID, CBCharacteristicProperties)])
+        -> (command: Int, reply: Int)? {
+        guard serviceID == service else { return nil }
+        let writes = attributes.indices.filter { attributes[$0].0 == command }
+        let reads = attributes.indices.filter { attributes[$0].0 == reply }
+        guard writes.count == 1, reads.count == 1,
+              attributes[writes[0]].1.contains(.writeWithoutResponse),
+              attributes[reads[0]].1.contains(.read) else { return nil }
+        return (writes[0], reads[0])
+    }
+}
+
 /// Central manager for handling BLE communications with dive computers.
 /// Manages device discovery, connection, and data transfer with BLE dive computers.
 @objc(CoreBluetoothManager)
@@ -136,10 +155,30 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
     /// Used by `readCharacteristic(byUUID:timeout:)` to service BLE characteristic-read ioctls
     /// (e.g. Cressi reads serial/model/firmware via DC_IOCTL_BLE_CHARACTERISTIC_READ).
     private var characteristicsByUUID: [String: CBCharacteristic] = [:]
-    /// Result slot for an in-flight explicit characteristic read; accessed under `queue`.
-    private var ioctlReadValue: Data?
-    /// Lowercased UUID of the characteristic an explicit read is currently awaiting; accessed under `queue`.
-    private var ioctlReadCharUUID: String?
+    /// A read-only reply channel needs one explicit read per stream read.
+    /// Bind both endpoints together so a second writer cannot take over.
+    private var pollingPair: (command: CBCharacteristic, reply: CBCharacteristic)?
+    private final class CharacteristicRead {
+        let target: CBCharacteristic
+        let ready = DispatchSemaphore(value: 0)
+        var value: Data?
+        init(_ target: CBCharacteristic) { self.target = target }
+    }
+    private var pendingRead: CharacteristicRead?
+
+    // Called on queue. Wake the specific waiting request, never a later read.
+    private func clearCharacteristicIO() {
+        characteristicsByUUID.removeAll()
+        pollingPair = nil
+        pendingRead?.ready.signal()
+        pendingRead = nil
+    }
+
+    @objc public func usesDaVinciChannels() -> Bool { queue.sync { pollingPair != nil } }
+    private var channelsReady: Bool {
+        usesDaVinciChannels() || (writeCharacteristic != nil && notifyCharacteristic != nil)
+    }
+
     /// Nordic UART serial service. Cressi advertises both this and its own vendor service,
     /// but libdivecomputer requires the vendor service, so this must never win preferred-service selection.
     private let nordicUARTServiceUUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
@@ -168,6 +207,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         SerialService(uuid: "2456e1b9-26e2-8f83-e744-f34f01e9d701", vendor: "Heinrichs-Weikamp", product: "U-Blox"),
         SerialService(uuid: "544e326b-5b72-c6b0-1c46-41c1bc448118", vendor: "Mares", product: "BlueLink Pro"),
         SerialService(uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9e", vendor: "Nordic Semi", product: "UART"),
+        SerialService(uuid: LIBDC_DAVINCI_SERVICE, vendor: "Cressi", product: "Da Vinci"),
         SerialService(uuid: "6e400001-b5a3-f393-e0a9-e50e24dc10b8", vendor: "Cressi", product: "Goa"),
         SerialService(uuid: "98ae7120-e62e-11e3-badd-0002a5d5c51b", vendor: "Suunto", product: "EON Steel/Core"),
         SerialService(uuid: "cb3c4555-d670-4670-bc20-b61dbc851e9a", vendor: "Pelagic", product: "i770R/i200C"),
@@ -180,8 +220,6 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         SerialService(uuid: "0000fcef-0000-1000-8000-00805f9b34fb", vendor: "Divesoft", product: "Freedom"),
         SerialService(uuid: "00000001-8c3b-4f2c-a59e-8c08224f3253", vendor: "Halcyon", product: "Symbios"),
         SerialService(uuid: "84968ffe-d26d-478a-b953-5010bcf58bca", vendor: "Seac", product: "Screen"),
-        // EXPERIMENTAL: raw dive download works, profile decoding does not
-        // yet — see suunto_nautic.h in the libdivecomputer submodule.
         SerialService(uuid: "61353090-8231-49cc-b57a-886370740041", vendor: "Suunto", product: "Nautic/Ocean")
     ]
     
@@ -238,7 +276,8 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         
         // Wait for characteristics with timeout
         let timeout = Date(timeIntervalSinceNow: 5.0)
-        while writeCharacteristic == nil || notifyCharacteristic == nil {
+        while !channelsReady {
+            if isIOCancelled() || isLinkLost() || peripheral.state != .connected { return false }
             if Date() > timeout {
                 logError("Timeout waiting for service discovery")
                 return false
@@ -246,7 +285,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         
-        return writeCharacteristic != nil && notifyCharacteristic != nil
+        return channelsReady
     }
     
     /// Notify-enable timeout. Generous so the first connect outlasts the iOS
@@ -255,6 +294,12 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
 
     @objc(enableNotifications)
     public func enableNotifications() -> Bool {
+        if usesDaVinciChannels() {
+            guard !isIOCancelled(), !isLinkLost(), peripheral?.state == .connected else { return false }
+            // No CCCD write on this service. Each command has one explicit read.
+            setOpenAttemptLinkUp(true)
+            return true
+        }
         guard let notifyCharacteristic = self.notifyCharacteristic,
               let peripheral = self.peripheral else {
             logError("Missing characteristic or peripheral for notifications")
@@ -321,9 +366,19 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
     /// A cancelled write (`isIOCancelled()`) returns 2; `ble_write` reports `DC_STATUS_CANCELLED`.
     @objc public func write(_ data: Data!) -> Int {
         warnIfOnMainThread("write")
-        if isIOCancelled() || isLinkLost() { return 2 }
-        guard let peripheral = self.peripheral,
-              let characteristic = self.writeCharacteristic else { return 2 }
+        guard !isIOCancelled(), !isLinkLost(), let peripheral, let data else { return 2 }
+        if let pair = queue.sync(execute: { pollingPair }) {
+            // A register command is a single ATT write. Never split it.
+            guard pair.command.service?.peripheral === peripheral,
+                  pair.command.service === pair.reply.service,
+                  data.count <= peripheral.maximumWriteValueLength(for: .withoutResponse) else { return 2 }
+            return send(data, to: pair.command, on: peripheral)
+        }
+        guard let characteristic = writeCharacteristic else { return 2 }
+        return send(data, to: characteristic, on: peripheral)
+    }
+
+    private func send(_ data: Data!, to characteristic: CBCharacteristic, on peripheral: CBPeripheral) -> Int {
         // Never write into a link that's gone: on a watch iOS has reconnected by itself, the
         // write goes out on a link we haven't said Hello on or enabled notifications for.
         guard peripheral.state == .connected else {
@@ -367,6 +422,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
                     }
                     if isIOCancelled() { return 2 }
                 }
+                guard !isLinkLost(), self.peripheral === peripheral, peripheral.state == .connected else { return 2 }
                 peripheral.writeValue(chunk, for: characteristic, type: .withoutResponse)
 
                 offset = end
@@ -422,11 +478,17 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
 
     @objc public func readDataPartial(_ requested: Int32) -> Data? {
         warnIfOnMainThread("readDataPartial")
+        guard requested > 0 else { return nil }
         let requestedInt = Int(requested)
         let startTime = Date()
         // Honor the timeout the backend requested via dc_iostream_set_timeout; fall back to 3s
         // when unset (timeout < 0). Previously this was hardcoded to 3s, ignoring the backend.
         let timeout: TimeInterval = self.timeout > 0 ? Double(self.timeout) / 1000.0 : 3.0
+
+        if let reply = queue.sync(execute: { pollingPair?.reply }) {
+            // Keep a whole characteristic value. The bridge checks its size before copying.
+            return readCharacteristic(reply, polling: true, timeout: timeout)
+        }
 
         while Date().timeIntervalSince(startTime) < timeout {
             // close() wakes this wait when it cancels a download; don't hand it another packet.
@@ -502,9 +564,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         notifyCharacteristic = nil
         queue.sync {
             receivedPackets.removeAll()
-            characteristicsByUUID.removeAll()
-            ioctlReadValue = nil
-            ioctlReadCharUUID = nil
+            clearCharacteristicIO()
         }
         dataAvailableSemaphore.signal()
         writeReadySemaphore.signal()
@@ -722,9 +782,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
                 if !receivedPackets.isEmpty {
                     receivedPackets.removeAll()
                 }
-                characteristicsByUUID.removeAll()
-                ioctlReadValue = nil
-                ioctlReadCharUUID = nil
+                clearCharacteristicIO()
             }
 
             // Drain and signal semaphore to unblock any waiting reads and clear stale signals
@@ -964,6 +1022,8 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
     /// Main. The open connects to `peripheral`: a new link, whose errors are this open's.
     func beginLink(to peripheral: UUID) {
         linkState.start()
+        preferredService = nil
+        queue.sync { clearCharacteristicIO() }
         hasLostLink = false
         connectAttempt.connecting(to: peripheral)
         isPeripheralReady = false
@@ -1018,6 +1078,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
             self.connectedDevice = nil
             self.writeCharacteristic = nil
             self.notifyCharacteristic = nil
+            self.queue.sync { self.clearCharacteristicIO() }
             self.peripheral = nil
             self.connectAttempt.close()
         }
@@ -1167,6 +1228,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
 
     // MARK: - CBPeripheral Methods
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === self.peripheral, !isLinkLost() else { return }
         if let error = error {
             logError("Error discovering services: \(error.localizedDescription)")
             return
@@ -1185,7 +1247,18 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         preferredService = nil
         writeCharacteristic = nil
         notifyCharacteristic = nil
-        queue.sync { characteristicsByUUID.removeAll() }
+        queue.sync { clearCharacteristicIO() }
+
+        let polling = services.filter { $0.uuid == DaVinciChannels.service }
+        if let first = polling.first {
+            guard polling.count == 1 else {
+                logError("More than one Da Vinci service. Cannot choose a safe command channel.")
+                return
+            }
+            preferredService = first
+            peripheral.discoverCharacteristics(nil, for: first)
+            return
+        }
 
         // Choose the preferred service across all matches before binding characteristics.
         // A vendor-specific service always wins over the generic Nordic UART service:
@@ -1214,6 +1287,7 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === self.peripheral, !isLinkLost() else { return }
         if let error = error {
             logError("Error discovering characteristics: \(error.localizedDescription)")
             return
@@ -1227,7 +1301,16 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
         // When a known serial service was identified, only bind streaming characteristics
         // from that preferred service (avoids grabbing Nordic UART characteristics on Cressi,
         // which exposes both services). If no known service matched, fall back to scanning all.
-        if let preferred = preferredService, service.uuid != preferred.uuid {
+        if let preferred = preferredService, service !== preferred { return }
+        if service.uuid == DaVinciChannels.service {
+            guard preferredService === service,
+                  let pair = DaVinciChannels.select(in: service.uuid, from: characteristics.map { ($0.uuid, $0.properties) }) else {
+                logError("Missing or ambiguous Da Vinci command and reply channels")
+                return
+            }
+            queue.sync {
+                pollingPair = (characteristics[pair.command], characteristics[pair.reply])
+            }
             return
         }
 
@@ -1272,80 +1355,78 @@ public class CoreBluetoothManager: NSObject, CoreBluetoothManagerProtocol, Obser
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        if let error = error {
-            logError("Error receiving data: \(error.localizedDescription)")
-            return
+        // A stream driver can still receive its final acknowledgement during
+        // teardown. Polled replies always need the exact pending read below.
+        if let active = self.peripheral, peripheral !== active { return }
+        guard !isLinkLost() else { return }
+        if let error { logError("Error receiving data: \(error.localizedDescription)") }
+        let data = error == nil ? characteristic.value : nil
+        if let data {
+            Logger.shared.logPacket(direction: .inbound, data: data, characteristicUUID: characteristic.uuid.uuidString)
         }
-        
-        guard let data = characteristic.value else {
-            return
-        }
-
-        Logger.shared.logPacket(direction: .inbound, data: data, characteristicUUID: characteristic.uuid.uuidString)
-
-        var handledAsIoctlRead = false
-        queue.sync {
-            // Route the value of an explicitly requested characteristic read (e.g. the Cressi
-            // serial/model/firmware characteristics) to the ioctl slot instead of the SLIP stream.
-            if let want = ioctlReadCharUUID,
-               characteristic.uuid.uuidString.lowercased() == want {
-                ioctlReadValue = data
-                handledAsIoctlRead = true
-            } else {
-                // Queue as its own entry — see receivedPackets' declaration for why
-                // this must not be merged with any other pending notification.
-                receivedPackets.append(data)
+        let queued = queue.sync { () -> Bool in
+            if let request = pendingRead, request.target === characteristic, peripheral === self.peripheral {
+                request.value = data
+                pendingRead = nil
+                request.ready.signal()
+                return false
             }
+            // Never feed a late polled response into another driver's stream.
+            guard let data, characteristic.uuid != DaVinciChannels.reply, pollingPair == nil else { return false }
+            receivedPackets.append(data)
+            return true
         }
-
-        if handledAsIoctlRead {
-            return
+        if queued, let data {
+            dataAvailableSemaphore.signal()
+            updateTransferStats(data.count)
         }
-
-        // Signal that data is available - wake up any waiting read
-        dataAvailableSemaphore.signal()
-
-        updateTransferStats(data.count)
     }
 
-    /// Synchronously reads a single characteristic value by UUID. Used by `ble_ioctl`
-    /// to service DC_IOCTL_BLE_CHARACTERISTIC_READ (Cressi serial/model/firmware reads).
-    /// Mirrors the RunLoop-polling pattern used by `discoverServices`.
-    /// - Returns: the characteristic value, or nil on timeout / not-found / not-connected.
+    /// A characteristic read must complete on this link and this exact
+    /// characteristic. A notification or an old peripheral cannot satisfy it.
     @objc(readCharacteristicByUUID:timeout:)
     public func readCharacteristic(byUUID uuidString: String, timeout seconds: Double) -> Data? {
-        guard let peripheral = self.peripheral, peripheral.state == .connected else {
-            logError("No connected peripheral for characteristic read")
+        guard let target = queue.sync(execute: { characteristicsByUUID[uuidString.lowercased()] }) else { return nil }
+        return readCharacteristic(target, polling: false, timeout: seconds)
+    }
+
+    private func readCharacteristic(_ target: CBCharacteristic, polling: Bool, timeout seconds: Double) -> Data? {
+        guard let peripheral, peripheral.state == .connected, !isIOCancelled(), !isLinkLost() else { return nil }
+        let uuidString = target.uuid.uuidString
+        let request = queue.sync { () -> CharacteristicRead? in
+            let active = polling ? pollingPair?.reply : characteristicsByUUID[uuidString.lowercased()]
+            guard pendingRead == nil, active === target, target.service?.peripheral === peripheral else { return nil }
+            let request = CharacteristicRead(target)
+            pendingRead = request
+            return request
+        }
+        guard let request else {
+            logError("Characteristic \(uuidString) unavailable on the selected service")
             return nil
         }
-
-        let key = uuidString.lowercased()
-        guard let characteristic = queue.sync(execute: { characteristicsByUUID[key] }) else {
-            logError("Characteristic \(uuidString) not found in preferred service")
-            return nil
-        }
-
-        queue.sync {
-            ioctlReadValue = nil
-            ioctlReadCharUUID = key
-        }
-        peripheral.readValue(for: characteristic)
-
-        let deadline = Date(timeIntervalSinceNow: seconds)
-        while true {
-            var result: Data?
-            queue.sync { result = ioctlReadValue }
-            if let result = result {
-                queue.sync { ioctlReadValue = nil; ioctlReadCharUUID = nil }
-                return result
+        defer {
+            queue.sync {
+                if pendingRead === request {
+                    pendingRead = nil
+                    // The next response might belong to this timed-out request.
+                    if polling { pollingPair = nil }
+                }
             }
-            if Date() > deadline {
-                queue.sync { ioctlReadCharUUID = nil }
+        }
+        peripheral.readValue(for: request.target)
+        let deadline = DispatchTime.now() + seconds
+        while !isIOCancelled(), !isLinkLost(), self.peripheral === peripheral, peripheral.state == .connected {
+            if request.ready.wait(timeout: min(deadline, .now() + .milliseconds(50))) == .success {
+                guard !isIOCancelled(), !isLinkLost(), self.peripheral === peripheral else { return nil }
+                // A callback without a value is an I/O failure. Reserve nil for the wait expiring.
+                return request.value ?? (polling ? Data() : nil)
+            }
+            if DispatchTime.now() >= deadline {
                 logError("Timeout reading characteristic \(uuidString)")
                 return nil
             }
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         }
+        return nil
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

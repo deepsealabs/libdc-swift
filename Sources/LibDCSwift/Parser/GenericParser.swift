@@ -376,7 +376,9 @@ public class GenericParser {
         context: OpaquePointer? = nil,
         fingerprint: Data? = nil,
         fallbackDate: Date? = nil,
-        clock: DeviceClock?
+        clock: DeviceClock?,
+        timeZone: TimeZone = .current,
+        retainParserInput: Bool = false
     ) throws -> DiveData {
         var parser: OpaquePointer?
         
@@ -434,7 +436,8 @@ public class GenericParser {
             maxDepth: wrapper.data.maxDepth,
             sampled: wrapper.calculateAverageDepth(upTo: divetime))
         // Other families keep the sampled maximum; their field semantics aren't verified.
-        let maxDepth = dcFamily == DC_FAMILY_SUUNTO_NAUTIC
+        let daVinci = dcFamily == DC_FAMILY_CRESSI_DAVINCI
+        let maxDepth = (dcFamily == DC_FAMILY_SUUNTO_NAUTIC || daVinci)
             ? resolveMaxDepth(field: getField(parser, type: DC_FIELD_MAXDEPTH), sampled: wrapper.data.maxDepth)
             : wrapper.data.maxDepth
 
@@ -470,7 +473,7 @@ public class GenericParser {
         }
         
         // Get dive mode
-        let diveMode: DiveData.DiveMode
+        let diveMode: DiveData.DiveMode?
         if let modeValue: UInt32 = getField(parser, type: DC_FIELD_DIVEMODE) {
             diveMode = switch modeValue {
             case DC_DIVEMODE_FREEDIVE.rawValue: .freedive
@@ -481,7 +484,8 @@ public class GenericParser {
             default: .openCircuit
             }
         } else {
-            diveMode = .openCircuit  // Default to OC if not specified
+            // Da Vinci has no confirmed mode field. Preserve existing defaults elsewhere.
+            diveMode = dcFamily == DC_FAMILY_CRESSI_DAVINCI ? nil : .openCircuit
         }
 
         // Get environmental data fields
@@ -499,11 +503,13 @@ public class GenericParser {
         }
 
         // Get temperature fields
-        if let tempMin: Double = getField(parser, type: DC_FIELD_TEMPERATURE_MINIMUM) {
+        let measuredMin: Double? = getField(parser, type: DC_FIELD_TEMPERATURE_MINIMUM)
+        let measuredMax: Double? = getField(parser, type: DC_FIELD_TEMPERATURE_MAXIMUM)
+        if let tempMin = measuredMin {
             wrapper.data.tempMinimum = tempMin
         }
 
-        if let tempMax: Double = getField(parser, type: DC_FIELD_TEMPERATURE_MAXIMUM) {
+        if let tempMax = measuredMax {
             wrapper.data.tempMaximum = tempMax
         }
 
@@ -513,13 +519,16 @@ public class GenericParser {
 
         // Create date from the parser's datetime, or the caller's fallback.
         let date: Date
+        let startUTCOffsetSeconds: Int?
         if haveParserDatetime {
-            guard let d = startDate(of: datetime, dcFamily: dcFamily) else {
+            guard let start = diveStart(of: datetime, dcFamily: dcFamily, timeZone: timeZone) else {
                 throw ParserError.invalidParameters
             }
-            date = d
+            date = start.instant
+            startUTCOffsetSeconds = start.offset
         } else {
             date = fallbackDate!
+            startUTCOffsetSeconds = nil
         }
         
         let tanks = fillTankPressures(
@@ -527,13 +536,16 @@ public class GenericParser {
             profile: wrapper.data.profile,
             gasMixCount: wrapper.data.gasMixes.count)
 
-        return DiveData(
+        // Da Vinci only reports extrema corroborated by the profile.
+        // The first sample does not establish the surface temperature.
+        var result = DiveData(
             number: diveNumber,
             datetime: date,
+            startUTCOffsetSeconds: startUTCOffsetSeconds,
             maxDepth: maxDepth,
             avgDepth: avgDepth,
             divetime: divetime,
-            temperature: wrapper.data.tempMinimum,
+            temperature: daVinci ? (measuredMin ?? 0) : wrapper.data.tempMinimum,
             profile: wrapper.data.profile,
             tankPressure: wrapper.data.pressure.map { $0.value },
             gasMix: wrapper.data.gasmix,
@@ -541,9 +553,9 @@ public class GenericParser {
             gasMixes: wrapper.data.gasMixes.isEmpty ? nil : wrapper.data.gasMixes,
             salinity: wrapper.data.salinity,
             atmospheric: wrapper.data.atmospheric,
-            surfaceTemperature: wrapper.data.tempSurface,
-            minTemperature: wrapper.data.tempMinimum,
-            maxTemperature: wrapper.data.tempMaximum,
+            surfaceTemperature: daVinci ? nil : wrapper.data.tempSurface,
+            minTemperature: daVinci ? measuredMin : wrapper.data.tempMinimum,
+            maxTemperature: daVinci ? measuredMax : wrapper.data.tempMaximum,
             tankCount: tanks.count,
             tanks: tanks,
             diveMode: diveMode,
@@ -566,17 +578,30 @@ public class GenericParser {
             vendorSamples: wrapper.data.vendorSamples,
             locationTrack: wrapper.data.locationTrack
         )
+        if retainParserInput, dataSize > 0, let family = DeviceConfiguration.DeviceFamily(dcFamily: dcFamily) {
+            result.parserInput = DiveParserInput(
+                bytes: Data(bytes: diveData, count: dataSize), family: family, model: model,
+                number: diveNumber, fingerprint: fingerprint, fallbackDate: fallbackDate,
+                deviceTicks: clock?.devtime, hostTicks: clock?.systime,
+                conversionOffset: timeZone.secondsFromGMT(for: date)
+            )
+        }
+        return result
     }
 
     /// A dive's start from its parser's datetime.
     static func startDate(of datetime: dc_datetime_t, dcFamily: dc_family_t) -> Date? {
-        // Most families report the dive's local wall-clock, so the
-        // components are interpreted in the device's local calendar. The
-        // Suunto Nautic is different: the parser states the offset its
-        // fields are at, so they name an absolute instant. Display is left
-        // to localize into the viewer's timezone.
+        diveStart(of: datetime, dcFamily: dcFamily)?.instant
+    }
+
+    /// Capture the display offset at conversion, without moving the instant.
+    static func diveStart(
+        of datetime: dc_datetime_t, dcFamily: dc_family_t, timeZone: TimeZone = .current
+    ) -> (instant: Date, offset: Int?)? {
         if dcFamily == DC_FAMILY_SUUNTO_NAUTIC {
-            return instant(of: datetime)
+            guard let date = instant(of: datetime) else { return nil }
+            let offset = Int(datetime.timezone)
+            return (date, (-43_200...50_400).contains(offset) ? offset : nil)
         }
         var dateComponents = DateComponents()
         dateComponents.year = Int(datetime.year)
@@ -585,7 +610,10 @@ public class GenericParser {
         dateComponents.hour = Int(datetime.hour)
         dateComponents.minute = Int(datetime.minute)
         dateComponents.second = Int(datetime.second)
-        return Calendar(identifier: .gregorian).date(from: dateComponents)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let date = calendar.date(from: dateComponents) else { return nil }
+        return (date, timeZone.secondsFromGMT(for: date))
     }
 
     /// The instant a parser's datetime names: its fields are a wall clock at

@@ -369,11 +369,19 @@ public struct DiveData: Identifiable {
     public let id = UUID()
     public var number: Int  // Mutable to allow renumbering after download (oldest = 1)
     public let datetime: Date
+    /// Seconds east of UTC for displaying the original dive clock. A Nautic/Ocean
+    /// reports its offset. For local wall clocks this is the conversion offset.
+    /// A fallback instant without a clock carries no offset.
+    public let startUTCOffsetSeconds: Int?
+    /// Present only when a session explicitly requested retention for offline reprocessing.
+    public internal(set) var parserInput: DiveParserInput? = nil
     
     // Basic dive data
     public var maxDepth: Double
     public var avgDepth: Double
     public var divetime: TimeInterval
+    /// Legacy summary. Use `minTemperature` for an optional measurement.
+    /// The experimental Da Vinci parser returns 0 here when unavailable.
     public var temperature: Double
     
     // Profile data
@@ -588,6 +596,7 @@ public struct DiveData: Identifiable {
     public init(
         number: Int,
         datetime: Date,
+        startUTCOffsetSeconds: Int? = nil,
         maxDepth: Double,
         avgDepth: Double,
         divetime: TimeInterval,
@@ -620,6 +629,7 @@ public struct DiveData: Identifiable {
     ) {
         self.number = number
         self.datetime = datetime
+        self.startUTCOffsetSeconds = startUTCOffsetSeconds
         self.maxDepth = maxDepth
         self.avgDepth = avgDepth
         self.divetime = divetime

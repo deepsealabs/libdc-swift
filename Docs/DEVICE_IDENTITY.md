@@ -21,7 +21,7 @@ port, so it comes with serial) and empty on iOS. It comes from `libdc_cable_tran
 
 `DeviceCatalog.all` is built once, at runtime, from `dc_descriptor_iterator_new`, in libdivecomputer's table order.
 Each `DCModel` has a vendor, a product, a family, a model, the transports it can use, and a canonical name.
-`models(for:)` filters the list by transport. The bundled driver lists 360 models. A model can support several transports.
+`models(for:)` filters the list by transport. The bundled driver lists 361 models. A model can support several transports.
 
 | Transport | Models | Notes |
 |---|---|---|
@@ -29,7 +29,7 @@ Each `DCModel` has a vendor, a product, a family, a model, the transports it can
 | `.classicBTSerial` | 5 | Shearwater Predator, Petrel, Petrel 2, Nerd and Perdix. Shearwater makes no cable, so their `SERIAL` flag means the paired Bluetooth SPP port |
 | `.usbHID` | 10 | Suunto EON Steel family, Scubapro G2 family, Aladin Square, G3 |
 | `.usb` | 2 | Atomic Aquatics Cobalt and Cobalt 2 |
-| `.ble` | 118 | Includes the Cressi Raffaello, which also supports a serial cable. |
+| `.ble` | 119 | The Cressi Da Vinci uses its own Bluetooth service. The Raffaello supports both Bluetooth LE and a serial cable. |
 
 IrDA-only models and RFCOMM sockets have no `DCTransport` case, so those models list no transports.
 
