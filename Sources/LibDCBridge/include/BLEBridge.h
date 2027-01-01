@@ -49,6 +49,14 @@ typedef struct ble_object {
 ble_object_t* createBLEObject(void);
 void freeBLEObject(ble_object_t* obj);
 
+// Cressi Da Vinci uses a command and an explicit read on the same service.
+#define LIBDC_DAVINCI_SERVICE "03d97288-001f-11ee-be56-0242ac120002"
+#define LIBDC_DAVINCI_COMMAND "03d97c10-001f-11ee-be56-0242ac120002"
+#define LIBDC_DAVINCI_REPLY   "03d97d1e-001f-11ee-be56-0242ac120002"
+
+// Check the chosen service before allowing a backend to send its first command.
+bool ble_matches_family(ble_object_t *io, dc_family_t family);
+
 // BLE operations
 dc_status_t ble_set_timeout(ble_object_t *io, int timeout);
 dc_status_t ble_ioctl(ble_object_t *io, unsigned int request, void *data, size_t size);

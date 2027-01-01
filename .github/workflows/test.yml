@@ -104,6 +104,9 @@ jobs:
           -only-testing:LibDCSwiftTests/DiveComputerSessionTests
           -only-testing:LibDCSwiftTests/SessionClockTests
           -only-testing:LibDCSwiftTests/DeviceCatalogTests
+          -only-testing:LibDCSwiftTests/DaVinciTests
+          -only-testing:LibDCSwiftTests/DaVinciBluetoothTests
+          -only-testing:LibDCSwiftTests/SuuntoNauticParserTests
           -only-testing:LibDCSwiftTests/DiveComputerIdentityTests
           -only-testing:LibDCSwiftTests/StoredDeviceTransportTests
           -only-testing:LibDCSwiftTests/FingerprintIdentityTests

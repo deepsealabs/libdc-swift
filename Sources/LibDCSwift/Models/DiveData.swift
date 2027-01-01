@@ -380,6 +380,8 @@ public struct DiveData: Identifiable {
     public var maxDepth: Double
     public var avgDepth: Double
     public var divetime: TimeInterval
+    /// Legacy summary. Use `minTemperature` for an optional measurement.
+    /// The experimental Da Vinci parser returns 0 here when unavailable.
     public var temperature: Double
     
     // Profile data

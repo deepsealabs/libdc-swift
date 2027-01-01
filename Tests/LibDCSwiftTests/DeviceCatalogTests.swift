@@ -35,7 +35,7 @@ final class DeviceCatalogTests: XCTestCase {
     // MARK: - Catalog
 
     func testTheCatalogHoldsEveryDescriptorInTableOrder() {
-        XCTAssertEqual(Self.rawDescriptors.count, 360)
+        XCTAssertEqual(Self.rawDescriptors.count, 361)
         XCTAssertEqual(names(DeviceCatalog.all), Self.rawDescriptors.map(\.name), "every family is known, so none is skipped")
         for (model, raw) in zip(DeviceCatalog.all, Self.rawDescriptors) {
             XCTAssertEqual(model.dcFamily, raw.family, model.name)
@@ -52,7 +52,7 @@ final class DeviceCatalogTests: XCTestCase {
         XCTAssertEqual(DeviceCatalog.models(for: .usb).count, 2)
         XCTAssertEqual(DeviceCatalog.models(for: .classicBTSerial).count, 5)
         let bleDescriptors = Self.rawDescriptors.filter { $0.transports & DC_TRANSPORT_BLE.rawValue != 0 }
-        XCTAssertEqual(bleDescriptors.count, 118)
+        XCTAssertEqual(bleDescriptors.count, 119)
         XCTAssertEqual(names(DeviceCatalog.models(for: .ble)), bleDescriptors.map(\.name))
     }
 
@@ -246,7 +246,7 @@ final class DeviceCatalogTests: XCTestCase {
     // MARK: - DeviceFamily
 
     func testEveryFamilyRoundTrips() throws {
-        XCTAssertEqual(DeviceConfiguration.DeviceFamily.allCases.count, 47)
+        XCTAssertEqual(DeviceConfiguration.DeviceFamily.allCases.count, 48)
         let dcValues = DeviceConfiguration.DeviceFamily.allCases.map(\.asDCFamily)
         XCTAssertEqual(Set(dcValues.map(\.rawValue)).count, dcValues.count, "no two cases share a DC_FAMILY_*")
         for family in DeviceConfiguration.DeviceFamily.allCases {

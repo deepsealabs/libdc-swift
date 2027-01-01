@@ -160,10 +160,11 @@ public class DiveLogRetriever {
             saveFingerprint = hasNewDives || unreadableCount > 0
         case DC_STATUS_PROTOCOL where fingerprintMatched:
             succeeded = true
-        case DC_STATUS_PROTOCOL where !hasNewDives && hadStoredFingerprint && family != DC_FAMILY_SUUNTO_NAUTIC:
+        case DC_STATUS_PROTOCOL where !hasNewDives && hadStoredFingerprint
+            && family != DC_FAMILY_SUUNTO_NAUTIC && family != DC_FAMILY_CRESSI_DAVINCI:
             // Legacy leniency for drivers that end a no-new-dives walk with
-            // PROTOCOL. The Nautic driver only returns PROTOCOL for a real
-            // failure (a refused stream), so it is never read as "no new dives".
+            // PROTOCOL. A refused Nautic stream or invalid Da Vinci reply
+            // is a real error even if the previous download had a fingerprint.
             succeeded = true
         default:
             succeeded = false

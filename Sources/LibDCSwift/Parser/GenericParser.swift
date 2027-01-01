@@ -436,7 +436,8 @@ public class GenericParser {
             maxDepth: wrapper.data.maxDepth,
             sampled: wrapper.calculateAverageDepth(upTo: divetime))
         // Other families keep the sampled maximum; their field semantics aren't verified.
-        let maxDepth = dcFamily == DC_FAMILY_SUUNTO_NAUTIC
+        let daVinci = dcFamily == DC_FAMILY_CRESSI_DAVINCI
+        let maxDepth = (dcFamily == DC_FAMILY_SUUNTO_NAUTIC || daVinci)
             ? resolveMaxDepth(field: getField(parser, type: DC_FIELD_MAXDEPTH), sampled: wrapper.data.maxDepth)
             : wrapper.data.maxDepth
 
@@ -472,7 +473,7 @@ public class GenericParser {
         }
         
         // Get dive mode
-        let diveMode: DiveData.DiveMode
+        let diveMode: DiveData.DiveMode?
         if let modeValue: UInt32 = getField(parser, type: DC_FIELD_DIVEMODE) {
             diveMode = switch modeValue {
             case DC_DIVEMODE_FREEDIVE.rawValue: .freedive
@@ -483,7 +484,8 @@ public class GenericParser {
             default: .openCircuit
             }
         } else {
-            diveMode = .openCircuit  // Default to OC if not specified
+            // Da Vinci has no confirmed mode field. Preserve existing defaults elsewhere.
+            diveMode = dcFamily == DC_FAMILY_CRESSI_DAVINCI ? nil : .openCircuit
         }
 
         // Get environmental data fields
@@ -501,11 +503,13 @@ public class GenericParser {
         }
 
         // Get temperature fields
-        if let tempMin: Double = getField(parser, type: DC_FIELD_TEMPERATURE_MINIMUM) {
+        let measuredMin: Double? = getField(parser, type: DC_FIELD_TEMPERATURE_MINIMUM)
+        let measuredMax: Double? = getField(parser, type: DC_FIELD_TEMPERATURE_MAXIMUM)
+        if let tempMin = measuredMin {
             wrapper.data.tempMinimum = tempMin
         }
 
-        if let tempMax: Double = getField(parser, type: DC_FIELD_TEMPERATURE_MAXIMUM) {
+        if let tempMax = measuredMax {
             wrapper.data.tempMaximum = tempMax
         }
 
@@ -532,6 +536,8 @@ public class GenericParser {
             profile: wrapper.data.profile,
             gasMixCount: wrapper.data.gasMixes.count)
 
+        // Da Vinci only reports extrema corroborated by the profile.
+        // The first sample does not establish the surface temperature.
         var result = DiveData(
             number: diveNumber,
             datetime: date,
@@ -539,7 +545,7 @@ public class GenericParser {
             maxDepth: maxDepth,
             avgDepth: avgDepth,
             divetime: divetime,
-            temperature: wrapper.data.tempMinimum,
+            temperature: daVinci ? (measuredMin ?? 0) : wrapper.data.tempMinimum,
             profile: wrapper.data.profile,
             tankPressure: wrapper.data.pressure.map { $0.value },
             gasMix: wrapper.data.gasmix,
@@ -547,9 +553,9 @@ public class GenericParser {
             gasMixes: wrapper.data.gasMixes.isEmpty ? nil : wrapper.data.gasMixes,
             salinity: wrapper.data.salinity,
             atmospheric: wrapper.data.atmospheric,
-            surfaceTemperature: wrapper.data.tempSurface,
-            minTemperature: wrapper.data.tempMinimum,
-            maxTemperature: wrapper.data.tempMaximum,
+            surfaceTemperature: daVinci ? nil : wrapper.data.tempSurface,
+            minTemperature: daVinci ? measuredMin : wrapper.data.tempMinimum,
+            maxTemperature: daVinci ? measuredMax : wrapper.data.tempMaximum,
             tankCount: tanks.count,
             tanks: tanks,
             diveMode: diveMode,

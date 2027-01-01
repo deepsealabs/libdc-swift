@@ -18,6 +18,20 @@ A Swift framework for communicating with dive computers via Bluetooth Low Energy
 
 On macOS it also downloads over cables: USB-serial cables, USB HID computers (Suunto EON, Uwatec Smart), raw USB (Atomic Aquatics Cobalt, Beta) and paired classic-Bluetooth ports (Shearwater, Beta). None of these paths has been confirmed on hardware yet. A sandboxed app needs `com.apple.security.device.serial` (USB-serial and paired classic-Bluetooth ports) and `com.apple.security.device.usb` (USB HID and raw USB), plus `com.apple.security.device.bluetooth` for BLE. See [Docs/MACOS_SERIAL_CABLES.md](Docs/MACOS_SERIAL_CABLES.md), [Docs/MACOS_USB_HID.md](Docs/MACOS_USB_HID.md) and [Docs/MACOS_USB.md](Docs/MACOS_USB.md).
 
+### Cressi Da Vinci
+
+Select `Cressi Da Vinci` for direct Bluetooth LE downloads on iOS and macOS.
+The computer advertises as `DAV` followed by five digits. The SDK uses a
+separate command and reply pair and reads each reply explicitly. The older
+Cressi Goa family still uses its own transport.
+
+Initial support was tested on firmware 1.2.2. It covers a full download
+and repeat sync, dive times, depth profiles and temperatures when the
+summary and samples agree. The verified sample format represents up to
+25.5 m. The parser rejects a nonzero high byte to avoid wrapping a deeper
+sample to a shallow reading. Gas and dive mode are unverified. Use the
+optional `minTemperature` field to tell a missing value from 0 °C.
+
 ## Requirements
 
 - iOS 16.0+ / macOS 13.0+
@@ -30,7 +44,7 @@ Add LibDC-Swift to your project using Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/deepsealabs/libdc-swift", from: "1.3.0")
+    .package(url: "https://github.com/deepsealabs/libdc-swift", from: "1.25.0")
 ]
 ```
 

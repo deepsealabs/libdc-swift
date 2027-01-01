@@ -1,6 +1,8 @@
 #import "BLEBridge.h"
 #import <Foundation/Foundation.h>
 #include <libdivecomputer/ble.h>
+#include <limits.h>
+#include <string.h>
 
 static id<CoreBluetoothManagerProtocol> bleManager = nil;
 
@@ -59,6 +61,7 @@ void initializeBLEManager(void) {
 
 ble_object_t* createBLEObject(void) {
     ble_object_t* obj = malloc(sizeof(ble_object_t));
+    if (!obj) return NULL;
     obj->manager = (__bridge void *)bleManager;
     return obj;
 }
@@ -140,13 +143,19 @@ bool enableNotifications(ble_object_t *io) {
     return [manager enableNotifications];
 }
 
+// The BLE object borrows the singleton for the lifetime of the link.
+static id<CoreBluetoothManagerProtocol> ble_manager(ble_object_t *io) {
+    return io && io->manager ? (__bridge id<CoreBluetoothManagerProtocol>)io->manager : bleManager;
+}
+
+bool ble_matches_family(ble_object_t *io, dc_family_t family) {
+    id<CoreBluetoothManagerProtocol> manager = ble_manager(io);
+    bool polling = [manager respondsToSelector:@selector(usesDaVinciChannels)] && [manager usesDaVinciChannels];
+    return polling == (family == DC_FAMILY_CRESSI_DAVINCI);
+}
+
 dc_status_t ble_set_timeout(ble_object_t *io, int timeout) {
-    // Forward the backend's requested read timeout to the BLE manager. libdivecomputer
-    // backends (e.g. uwatec_smart) set this to 5000ms; ignoring it left reads capped at a
-    // hardcoded 3s, causing DC_STATUS_IO when a device paused mid-download.
-    Class CoreBluetoothManagerClass = NSClassFromString(@"CoreBluetoothManager");
-    id<CoreBluetoothManagerProtocol> manager = [CoreBluetoothManagerClass shared];
-    [manager setReadTimeout:timeout];
+    [ble_manager(io) setReadTimeout:timeout];
     return DC_STATUS_SUCCESS;
 }
 
@@ -155,31 +164,27 @@ dc_status_t ble_ioctl(ble_object_t *io, unsigned int request, void *data, size_t
         return DC_STATUS_INVALIDARGS;
     }
 
-    Class CoreBluetoothManagerClass = NSClassFromString(@"CoreBluetoothManager");
-    id<CoreBluetoothManagerProtocol> manager = [CoreBluetoothManagerClass shared];
+    id<CoreBluetoothManagerProtocol> manager = ble_manager(io);
+    if (!manager) return DC_STATUS_IO;
 
     switch (request) {
     case DC_IOCTL_BLE_CHARACTERISTIC_READ: {
-        // Request layout: [16-byte big-endian UUID][N-byte read buffer], size = 16 + N.
-        // libdivecomputer (e.g. cressi_goa) reads serial/model/firmware this way and expects
-        // exactly N bytes copied back into the buffer in place, after the UUID prefix.
-        if (!data || size < sizeof(dc_ble_uuid_t)) {
-            return DC_STATUS_INVALIDARGS;
-        }
-
+        // Fixed-size auxiliary reads, e.g. identification on the Cressi Goa.
+        if (!data || size <= sizeof(dc_ble_uuid_t)) return DC_STATUS_INVALIDARGS;
         char uuidstr[DC_BLE_UUID_SIZE] = {0};
-        if (dc_ble_uuid2str((const unsigned char *)data, uuidstr, sizeof(uuidstr)) == NULL) {
+        if (!dc_ble_uuid2str((const unsigned char *)data, uuidstr, sizeof(uuidstr))) {
             return DC_STATUS_INVALIDARGS;
         }
-
-        size_t want = size - sizeof(dc_ble_uuid_t);
+        dc_status_t status = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
+        if (status != DC_STATUS_SUCCESS) return status;
+        size_t length = size - sizeof(dc_ble_uuid_t);
+        unsigned char *payload = (unsigned char *)data + sizeof(dc_ble_uuid_t);
         NSString *uuid = [NSString stringWithUTF8String:uuidstr];
         NSData *value = [manager readCharacteristicByUUID:uuid timeout:5.0];
-        if (!value || value.length < want) {
-            return DC_STATUS_IO;
-        }
-
-        memcpy((unsigned char *)data + sizeof(dc_ble_uuid_t), value.bytes, want);
+        status = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
+        if (status != DC_STATUS_SUCCESS) return status;
+        if (value.length < length) return DC_STATUS_IO;
+        memcpy(payload, value.bytes, length);
         return DC_STATUS_SUCCESS;
     }
 
@@ -236,12 +241,13 @@ dc_status_t ble_sleep(ble_object_t *io, unsigned int milliseconds) {
 
 dc_status_t ble_read(ble_object_t *io, void *buffer, size_t requested, size_t *actual)
 {
-    if (!io || !buffer || !actual) {
+    if (actual) *actual = 0;
+    if (!io || !buffer || !actual || !requested || requested > INT_MAX) {
         return DC_STATUS_INVALIDARGS;
     }
 
-    Class CoreBluetoothManagerClass = NSClassFromString(@"CoreBluetoothManager");
-    id<CoreBluetoothManagerProtocol> manager = [CoreBluetoothManagerClass shared];
+    id<CoreBluetoothManagerProtocol> manager = ble_manager(io);
+    if (!manager) return DC_STATUS_IO;
 
     dc_status_t link = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
     if (link != DC_STATUS_SUCCESS) {
@@ -253,11 +259,12 @@ dc_status_t ble_read(ble_object_t *io, void *buffer, size_t requested, size_t *a
     NSData *partialData = [manager readDataPartial:(int)requested];
     size_t length = partialData ? partialData.length : 0;
 
-    // The link dropped during the wait.
-    if (length == 0 && ble_link_lost(manager)) {
-        *actual = 0;
-        return ble_link_status(ble_io_cancelled(manager), true);
-    }
+    link = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
+    if (link != DC_STATUS_SUCCESS) return link;
+    // Explicit reads deliver the whole value, including any unexpected excess.
+    // Never truncate, pad or copy it past the caller's buffer.
+    if (length > requested) return DC_STATUS_PROTOCOL;
+    if (partialData && !length) return DC_STATUS_IO;
 
     // No notification arrived within the read window. Under background BLE
     // conditions iOS lengthens the connection interval, so this is routinely
@@ -277,8 +284,10 @@ dc_status_t ble_read(ble_object_t *io, void *buffer, size_t requested, size_t *a
 }
 
 dc_status_t ble_write(ble_object_t *io, const void *data, size_t size, size_t *actual) {
-    Class CoreBluetoothManagerClass = NSClassFromString(@"CoreBluetoothManager");
-    id<CoreBluetoothManagerProtocol> manager = [CoreBluetoothManagerClass shared];
+    if (actual) *actual = 0;
+    if (!io || !actual || (!data && size)) return DC_STATUS_INVALIDARGS;
+    id<CoreBluetoothManagerProtocol> manager = ble_manager(io);
+    if (!manager) return DC_STATUS_IO;
 
     dc_status_t link = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
     if (link != DC_STATUS_SUCCESS) {
@@ -289,10 +298,9 @@ dc_status_t ble_write(ble_object_t *io, const void *data, size_t size, size_t *a
     NSData *nsData = [NSData dataWithBytes:data length:size];
 
     NSInteger result = [manager writeData:nsData];
-    dc_status_t rc = ble_write_status(ble_io_cancelled(manager), (long)result);
-    if (rc == DC_STATUS_IO && ble_link_lost(manager)) {
-        rc = DC_STATUS_NODEVICE;
-    }
+    link = ble_link_status(ble_io_cancelled(manager), ble_link_lost(manager));
+    if (link != DC_STATUS_SUCCESS) return link;
+    dc_status_t rc = ble_write_status(false, (long)result);
     *actual = rc == DC_STATUS_SUCCESS ? size : 0;
     return rc;
 }
